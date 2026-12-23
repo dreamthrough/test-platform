@@ -1,0 +1,99 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-interface_test}
+      POSTGRES_USER: ${POSTGRES_USER:-interface_test}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_strong_password}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-interface_test} -d ${POSTGRES_DB:-interface_test}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-interface_test}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-interface_test}
+      PLATFORM_SECRET_KEY: ${PLATFORM_SECRET_KEY:-replace_with_a_32_char_random_secret_key}
+      AUTH_REQUIRED: "true"
+      WORKER_MODE: "external"
+      LOCAL_CLI_ENABLED: "false"
+      RUN_MIGRATIONS: "true"
+      DATA_DIR: /data
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8000}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      MAX_CONCURRENT_RUNS: ${MAX_CONCURRENT_RUNS:-4}
+      MAX_CONCURRENT_RUNS_PER_ENV: ${MAX_CONCURRENT_RUNS_PER_ENV:-2}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+    volumes:
+      - runs_data:/data
+    command: ["api"]
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-interface_test}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-interface_test}
+      PLATFORM_SECRET_KEY: ${PLATFORM_SECRET_KEY:-replace_with_a_32_char_random_secret_key}
+      AUTH_REQUIRED: "true"
+      WORKER_MODE: "external"
+      LOCAL_CLI_ENABLED: "false"
+      RUN_MIGRATIONS: "false"
+      DATA_DIR: /data
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+      MAX_CONCURRENT_RUNS: ${MAX_CONCURRENT_RUNS:-4}
+      MAX_CONCURRENT_RUNS_PER_ENV: ${MAX_CONCURRENT_RUNS_PER_ENV:-2}
+      WORKER_LEASE_SECONDS: ${WORKER_LEASE_SECONDS:-180}
+    volumes:
+      - runs_data:/data
+    command: ["worker"]
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-interface_test}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-interface_test}
+      PLATFORM_SECRET_KEY: ${PLATFORM_SECRET_KEY:-replace_with_a_32_char_random_secret_key}
+      AUTH_REQUIRED: "true"
+      WORKER_MODE: "external"
+      LOCAL_CLI_ENABLED: "false"
+      RUN_MIGRATIONS: "false"
+      DATA_DIR: /data
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+      SCHEDULER_POLL_SECONDS: ${SCHEDULER_POLL_SECONDS:-15}
+    volumes:
+      - runs_data:/data
+    command: ["scheduler"]
+
+volumes:
+  pg_data:
+  runs_data:

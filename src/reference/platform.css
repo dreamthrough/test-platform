@@ -1,0 +1,85 @@
+/* Keep legacy editors and dialogs inside the same workspace without changing the reference layout. */
+:root { font-synthesis: auto; text-rendering: auto; --ink: var(--text); --accent-strong: var(--primary-hover); --accent-pale: var(--primary-weak); --canvas: var(--bg-subtle); --soft-pane: var(--bg-subtle); }
+.shell .topbar {position:static; border:0; background:none; justify-content:normal; flex:none; z-index:auto}
+.shell .topbar .mobile-navigation,.nav-shade {display:none}
+.shell .page > :not(.card--flex) { flex-shrink:0 }
+.page__actions {flex-wrap:wrap}
+.page .empty-note {padding:32px 16px; color:var(--muted); font-size:var(--fs-sm);text-align:center}
+.shell:not([data-view=interfaces]) .page .stamp {font-size:12px;line-height:1.4;display:inline-block;color:var(--muted);font-variant-numeric: tabular-nums}
+.page .table .clickable {cursor:pointer}
+.page .table tr.is-selected td {background:var(--primary-weak)}
+.page .table td .sub {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.page .table .link-name {max-width:100%;background:none;border:none;padding:0;cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
+.page .table .link-name:hover {color:var(--primary)}
+.page .table input[type=checkbox] {margin:0 10px 0 0;vertical-align:middle;accent-color:var(--primary)}
+.page .table .check-name {max-width:calc(100% - 28px)}
+.page .case-extra {display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:10px 20px;border-bottom:1px solid var(--line)}
+.page .case-extra .select {max-width:185px}
+.page .case-extra .select select {max-width:100%}
+.page .table .toggle-switch {vertical-align:middle}
+.shell :is(.modal-backdrop,.case-workbench,.agent-workbench,.ai-connection,.panel,.endpoint-detail,.toast) {--accent:var(--primary); --accent-strong:var(--primary-hover);--accent-pale:var(--primary-weak)}
+.shell :is(.button-primary,.button-primary:not(:disabled):hover) {background-color:var(--primary);border-color:var(--primary)}
+.shell .button-primary:not(:disabled):hover {background:var(--primary-hover)}
+.shell .case-workbench {min-height:0;flex:1;--topbar-height:var(--topbar-h)}
+.shell .engine-notice {margin:8px 24px 0}
+.shell .page .table-wrap {max-width:100%}
+.shell .page .table:has(tbody tr:not(.empty-row)) {min-width:650px}
+.shell[data-view=cases] .table:has(tbody tr) {min-width:940px}
+.shell[data-view=cases] .card--flex:has(tbody tr) {flex:1 0 auto}
+.shell[data-view=cases] .card--flex:has(tbody tr) .table-wrap {flex:auto}
+.shell[data-view=interfaces] .listcard .table:has(tbody tr:not(.empty-row)) {min-width:900px}
+@media(min-width:781px) {
+  .shell.compact {grid-template-columns:58px minmax(0,1fr)}
+  .compact .brand {padding:0;justify-content:center}
+  .compact .brand__collapse {margin:0}
+  .compact :is(.brand__logo,.brand__name,.nav__item span,.nav__title) {display:none}
+  .compact .nav__item {padding:0;justify-content:center}
+}
+@media(max-width:780px) {
+  .shell .topbar .mobile-navigation {display:inline-flex}
+  .shell .sidebar.is-open {display:flex;position:fixed;inset:0 auto 0 0;width:240px;z-index:45}
+  .nav-shade {display:block;position:fixed;inset:0;z-index:44;border:0;background:#0f172a55}
+  .shell .page,.shell .main {min-width:0}
+  .shell .page .head {flex-direction:column;gap:10px}
+  .shell .page .head__acts {min-width:0;width:100%}
+  .shell .page .head__acts .envsel {width:100%}
+  .shell .page .pills {flex-wrap:wrap;height:auto;max-width:100%}
+  .shell .page .empty {padding:24px 12px}
+  .shell .page .empty__actions {flex-wrap:wrap;justify-content:center}
+  .shell .page .table-wrap {min-width:0}
+  .shell .page .table {min-width:650px}
+  .shell .page .toolbar,.shell .page .card__head {flex-wrap:wrap}
+  .shell .page .search {min-width:0;max-width:100%}
+}
+.shell .modal-endpoint-info {width:min(1200px,96vw)}
+.shell button.btn--link {border:none;background:none;padding:0;cursor:pointer;font-family:inherit}
+.shell button.btn--link:hover {text-decoration:underline}
+.shell .stats--3 {grid-template-columns:repeat(3,minmax(0,1fr))}
+.shell .graph {overflow:auto}
+.shell .graph svg {min-width:560px}
+.shell .page .card__title {overflow-wrap:anywhere}
+.shell .table-wrap--pad table.table {table-layout:auto}
+.shell .table-wrap--pad table.table th,.shell .table-wrap--pad table.table td {padding-inline:10px}
+.shell .table-wrap--pad table.table .strong,.shell .table-wrap--pad table.table .sub {max-width:clamp(180px,20vw,450px);display:block;overflow:hidden;text-overflow:ellipsis}
+.shell .table-wrap--pad table.table .actions {display:table-cell;white-space:nowrap}
+.shell .table-wrap--pad table.table .actions .btn--link+.btn--link {margin-left:8px}
+.shell[data-view=overview] .donut__legend {display:grid;gap:12px}
+.shell[data-view=overview] .donut__legend .row {justify-content:space-between}
+.shell[data-view=overview] .donut__legend i {display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px}
+@media(max-width:780px){.shell .stats--3{grid-template-columns:1fr}.shell .case-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.shell .page .card__body .donut{display:flex;flex-wrap:wrap}}
+.shell .muted {color:var(--muted)!important}
+.shell .page .search input::placeholder {color:var(--muted-2)!important}
+.shell .page .query__search input::placeholder {color:var(--muted)!important}
+.shell .api-name-button {border:none;background:none;padding:0;font:inherit;color:inherit;cursor:pointer;display:block;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left}
+.shell .api-name-button:hover {color:var(--primary)}
+.shell .dlg .pick {color:var(--primary);cursor:pointer}
+.shell .dlg .dropzone {cursor:pointer}
+.shell .dlg .dropzone:focus-within {outline:2px solid var(--primary)}
+.shell .dlg .dropzone__hint {overflow-wrap:anywhere}
+.shell .dlg .fold__box {min-height:100px}
+.shell .table-wrap--pad table.table td.actions .btn--link+.btn--link {margin-left:8px!important}
+
+.shell.editor-open { --editor-sidebar:var(--sidebar-w); --wb-gutter:clamp(19px,1.7vw,32px); --wb-save-height:calc(60px + env(safe-area-inset-bottom, 0px)); }
+.shell.compact.editor-open { --editor-sidebar:58px; }
+.shell.editor-open .workbench-save-bar { inset-inline-start:var(--editor-sidebar); }
+@media(max-width:780px){.shell.editor-open,.shell.compact.editor-open {--editor-sidebar:0px;--wb-gutter:12px}}

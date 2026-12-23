@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#ffffff" />
+    <title>接口自动化测试</title>
+  </head>
+  <body>
+    <main id="file-open-help" hidden>
+      <h1>接口自动化测试</h1>
+      <p>请在项目目录运行 <code>npm start</code> 启动本地服务，然后<a href="http://127.0.0.1:8000/">打开工作台</a>。</p>
+    </main>
+    <script>
+      if (window.location.protocol === 'file:') {
+        document.getElementById('file-open-help').hidden = false;
+      }
+    </script>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

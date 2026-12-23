@@ -1,0 +1,376 @@
+import { AttachmentButtons, AttachmentPreview, useAgentAttachment } from './AgentAttachments'
+import { createPortal } from 'react-dom'
+import { Frame } from './reference/Layout'
+import { AgentDrawer, AgentEntry, AgentWelcome } from './AgentDock'
+import { useEffect, useRef, useState } from 'react'
+import { AlertCircle, ArrowRight, CheckCircle2, Clock3, LoaderCircle, Paperclip, Plug, Sparkles } from 'lucide-react'
+import { clearReceipt, openTaskId, pendingReceipt, rememberTask, startSubmission } from './lib/agentSubmission'
+import { api, ApiError, jsonBody } from './lib/api'
+import { connectionLabel, readAiConnection } from './lib/ai'
+import { TaskPanel, TaskHistory } from './AgentTasks'
+import { formatDate } from './lib/formatDate'
+import { isRunPending, runStatusText } from './lib/reports'
+import { PreflightIssueList } from './WorkbenchUI'
+import type { AgentExecution, AgentTurn, TestCase, TestEnvironment, TestSuite } from './types'
+import './agent-workbench.css'
+
+const MAX_GOAL = 2000
+const MEMORY_SCOPE_KEY = 'interface-test.agent.memory-scope'
+
+function readMemoryScope(): string {
+  try {
+    const saved = localStorage.getItem(MEMORY_SCOPE_KEY)
+    if (saved) return saved
+  } catch {
+    // Fall back to the current tab if persistent browser storage is unavailable.
+  }
+  let scope: string = crypto.randomUUID()
+  try {
+    scope = sessionStorage.getItem(MEMORY_SCOPE_KEY) || scope
+    sessionStorage.setItem(MEMORY_SCOPE_KEY, scope)
+  } catch {
+    // The scope is usable for the current mount even if storage is unavailable.
+  }
+  try {
+    localStorage.setItem(MEMORY_SCOPE_KEY, scope)
+  } catch {
+    // The tab's session still carries the scope when available.
+  }
+  return scope
+}
+
+type Reply = Pick<AgentTurn, 'answer' | 'reportIds' | 'taskId' | 'caseCreation'>
+type RunProps = {
+  cases: TestCase[]; suites: TestSuite[]; environments: TestEnvironment[]; running: boolean
+  onManageEnvironments: () => void
+}
+type Props = RunProps & {
+  entry: HTMLDivElement | null
+  fullPage: boolean
+  location: object
+  goal: string; onGoal: (value: string) => void; ready: boolean
+  turns: AgentTurn[]; onTurn: (turn: AgentTurn) => void; onClear: () => void; onConfigure: () => void
+  onRetryStatus: (turnId: string) => void
+  onDataChanged: () => Promise<void>
+}
+
+export function AgentWorkbench({ entry, fullPage, location, goal, onGoal, turns, onTurn, onClear, ready, onConfigure, onRetryStatus, onDataChanged, ...runProps }: Props) {
+  const [taskId, setTaskId] = useState(() => openTaskId() ?? turns[turns.length - 1]?.taskId)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [taskRuns, setTaskRuns] = useState<Record<string, string>>({})
+  const submission = useRef(pendingReceipt())
+  const [recovering, setRecovering] = useState(!!submission.current)
+  const [lookup, setLookup] = useState(0)
+  const [receiptMessage, setReceiptMessage] = useState('')
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [visited, setVisited] = useState(fullPage)
+  const visible = fullPage || drawerOpen
+  const open = () => { setVisited(true); setDrawerOpen(true) }
+  useEffect(() => { setDrawerOpen(false) }, [location])
+  const connection = visible ? readAiConnection() : null
+  const memoryScope = useRef<string | null>(null)
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
+  const upload = useAgentAttachment(pending, () => setError(''))
+  const {payload:attachment, locked} = upload
+  const submittedInput = useRef<{ prompt: string; file: typeof upload.item } | null>(null)
+  const composerInput = useRef({ goal, upload })
+  composerInput.current = { goal, upload }
+  const composer = useRef<HTMLTextAreaElement>(null)
+  const threadEnd = useRef<HTMLDivElement>(null)
+  const request = useRef<AbortController | null>(null)
+  const hasActiveTask = turns.some(({ execution }) => execution?.state === 'starting' ||
+    execution?.state === 'submitted' && !execution.loadFailed && isRunPending(execution.summary.status))
+  const canSend = ready && !locked && !upload.invalid && (!!goal.trim() || !!attachment) && goal.length <= MAX_GOAL
+
+  useEffect(() => () => request.current?.abort(), [])
+  useEffect(() => { rememberTask(taskId) }, [taskId])
+  useEffect(() => {
+    const receipt = submission.current
+    if (!receipt || !recovering || pending || !visible) return
+    const controller = new AbortController()
+    let timer: number | undefined
+    let tries = 0
+    const active = () => !controller.signal.aborted && submission.current === receipt && !request.current
+    async function findTask() {
+      if (!receipt || !active()) return
+      try {
+        const result = await api<{ taskId: string | null }>('/agent/tasks/by-request/' + receipt.requestId, {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]), cache: 'no-store',
+        })
+        if (!active()) return
+        if (result.taskId) {
+          const original = submittedInput.current
+          const current = composerInput.current
+          if (original && current.goal.trim() === original.prompt && original.file === current.upload.item && !current.upload.reading) {
+            onGoal('')
+            current.upload.clear()
+          }
+          submittedInput.current = null
+          rememberTask(result.taskId)
+          setTaskId(result.taskId)
+          setHistoryOpen(false)
+          submission.current = undefined
+          clearReceipt()
+          setRecovering(false)
+          setReceiptMessage('已找回上次提交的任务，无需重新发送。')
+          setError('')
+          void onDataChanged()
+          return
+        }
+        setReceiptMessage('尚未查到任务。可再次查询，或用相同内容和附件重试。')
+      } catch {
+        if (!active()) return
+        setReceiptMessage('暂时无法查询上次提交，请在联网后再次查询。')
+      }
+      if (tries < 4) timer = window.setTimeout(findTask, 1000 * 2 ** tries++)
+    }
+    const online = () => setLookup(n => n + 1)
+    window.addEventListener('online', online)
+    void findTask()
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+      window.removeEventListener('online', online)
+    }
+  }, [recovering, pending, ready, visible, lookup, onDataChanged, onGoal])
+
+  useEffect(() => {
+    if (visible && (pending || turns.length)) threadEnd.current?.scrollIntoView({ block: 'nearest' })
+  }, [visible, pending, turns.length])
+
+  async function send() {
+    if (!canSend || request.current) return
+    const controller = new AbortController()
+    request.current = controller
+    const prompt = goal.trim()
+    const displayedPrompt = prompt || '查看附件'
+    const history = turns.slice(-5).flatMap((turn) => {
+      const run = turn.execution?.state === 'submitted' ? turn.execution.summary : undefined
+      const taskRun = turn.taskId && taskRuns[turn.taskId]
+      const runContext = taskRun ? '（关联报告 ID ' + taskRun + '）' : run ? `\n（本轮发起的测试：报告 ID ${run.id}，${runStatusText[run.status]}。）` : ''
+      return [
+        { role: 'user', text: turn.attachment ? `${turn.prompt}（附件：${turn.attachment}）` : turn.prompt },
+        { role: 'assistant', text: turn.answer.slice(0, 4000 - runContext.length) + runContext },
+      ]
+    })
+    setError('')
+    setPending(true)
+    try {
+      const activeEnvironment = runProps.environments.find(({ isActive }) => isActive)
+      setReceiptMessage('')
+      const input = { goal: prompt, history, attachment, memoryScope: memoryScope.current ??= readMemoryScope(),
+        environmentId: activeEnvironment?.id }
+      submittedInput.current = { prompt, file: upload.item }
+      submission.current = await startSubmission([prompt, attachment, input.environmentId], submission.current)
+      if (controller.signal.aborted) return
+      const { answer, reportIds, taskId: nextId, caseCreation } = await api<Reply>('/ai/chat', {
+        ...jsonBody({ ...input, llm: readAiConnection(), requestId: submission.current.requestId }),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]),
+      })
+      if (controller.signal.aborted) return
+      if (typeof answer !== 'string') throw new Error('提交响应不完整')
+      submittedInput.current = null
+      rememberTask(nextId)
+      submission.current = undefined
+      clearReceipt()
+      setRecovering(false)
+      onTurn({ id: crypto.randomUUID(), prompt: displayedPrompt, attachment: attachment?.name, answer, reportIds,
+        taskId: nextId, caseCreation })
+      setTaskId(nextId)
+      setHistoryOpen(false)
+      if (caseCreation) void onDataChanged()
+      onGoal('')
+      upload.clear()
+      requestAnimationFrame(() => {
+        if (composer.current?.getClientRects().length) composer.current.focus({ preventScroll: true })
+      })
+    } catch (reason) {
+      if (controller.signal.aborted) return
+      if (reason instanceof ApiError && reason.status && reason.status < 500) {
+        submittedInput.current = null
+        submission.current = undefined
+        clearReceipt()
+        setRecovering(false)
+        setError(reason.message)
+      } else if (submission.current) {
+        setRecovering(true)
+        setReceiptMessage('未能确认提交结果，正在查询原任务…')
+        if (reason instanceof ApiError) setError(reason.message)
+      } else setError('暂时无法提交，请重试。')
+    } finally {
+      request.current = null
+      if (!controller.signal.aborted) setPending(false)
+    }
+  }
+
+  const updateGoal = (value: string) => { onGoal(value); setError('') }
+  const conversation = <section className="agent-workbench" aria-label="项目对话">
+    <div className="agent-conversation-head">
+      {fullPage && <h2><Sparkles size={17} aria-hidden="true" />项目对话</h2>}
+      <div className="agent-conversation-actions">
+        <button type="button" className="button-quiet" aria-expanded={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>任务历史</button>
+        {turns.length > 0 && <button type="button" className="button-quiet" disabled={locked || hasActiveTask} onClick={() => { onClear(); setTaskId(undefined); setTaskRuns({}); setReceiptMessage(''); setRecovering(false); clearReceipt(); submission.current = undefined }}>清空对话</button>}
+        <button type="button" className={`agent-connection${connection ? ' connected' : ''}`} onClick={onConfigure} disabled={locked}>
+          <Plug size={15} aria-hidden="true" /><span>{connection ? connectionLabel(connection) : '接入 AI'}</span><ArrowRight size={13} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+
+    {historyOpen && <TaskHistory onOpen={id => { setTaskId(id); setHistoryOpen(false) }} />}
+    {(turns.length > 0 || pending) && <div className="agent-thread" role="log" aria-label="对话消息" aria-relevant="additions text">
+      {turns.map((turn) => <div className="agent-turn" key={turn.id}>
+        <UserMessage text={turn.prompt} attachment={turn.attachment} />
+        <div className="agent-assistant">
+          <span className="agent-assistant-mark" aria-label="Agent"><Sparkles size={16} aria-hidden="true" /></span>
+          <div className="agent-reply">
+            <AgentAnswer answer={turn.answer} reportIds={turn.reportIds} />
+            {!turn.taskId && turn.caseCreation && <CaseCreationResult creation={turn.caseCreation} />}
+            {turn.execution && <ExecutionResult execution={turn.execution} onRetry={() => onRetryStatus(turn.id)} onManageEnvironments={runProps.onManageEnvironments} />}
+            {turn.taskId && turn.taskId !== taskId && <button type="button" className="button-quiet" onClick={() => setTaskId(turn.taskId)}>查看任务</button>}
+          </div>
+        </div>
+      </div>)}
+      {pending && <div className="agent-turn">
+        <UserMessage text={goal.trim() || '查看附件'} attachment={attachment?.name} />
+        <p className="agent-pending"><LoaderCircle size={16} className="spin" aria-hidden="true" />Agent 正在处理这条消息…</p>
+      </div>}
+      <div ref={threadEnd} />
+    </div>}
+
+    {receiptMessage && <div className="agent-run-heading" role="status"><span>{receiptMessage}</span>
+      {recovering && <button type="button" className="button-secondary" onClick={() => setLookup(n => n + 1)}>查询原任务</button>}
+    </div>}
+    {(visited || visible) && taskId && <TaskPanel onOpen={setTaskId} key={taskId} taskId={taskId} {...runProps} onDataChanged={onDataChanged}
+      onReport={id => setTaskRuns(current => current[taskId] === id ? current : { ...current, [taskId]: id })} />}
+    {!fullPage && !turns.length && !pending && !historyOpen && !taskId && <AgentWelcome onChoose={text => {
+      updateGoal(text)
+      composer.current?.focus()
+    }} hasDraft={!!goal.trim() || !!attachment} />}
+    <form className="agent-composer" {...upload.handlers} onSubmit={event => {event.preventDefault(); void send()}}>
+      {!ready && <p className="agent-notice" role="status">等待连接测试引擎，连接后即可发送。</p>}
+      <div className="agent-editor">
+        <textarea ref={composer} aria-label="发给 Agent 的消息" className="agent-goal" value={goal} readOnly={locked}
+          aria-invalid={goal.length > MAX_GOAL || undefined} placeholder="问问这个项目，例如：最近一次测试为什么失败？或：帮我创建一个订单查询用例"
+          onKeyDown={event => {
+            if (!fullPage && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+              event.preventDefault()
+              if (!event.repeat) void send()
+            }
+          }}
+          onChange={event => updateGoal(event.target.value)} />
+        <AttachmentPreview upload={upload}/>
+        <div className="agent-compose-actions">
+          <AttachmentButtons upload={upload}/>
+          <button type="submit" className="button-primary" disabled={!canSend}>
+            {pending ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <ArrowRight size={15} aria-hidden="true" />}
+            {pending ? '处理中' : '发送'}
+          </button>
+        </div>
+      </div>
+      {goal.length > MAX_GOAL && <p className="agent-notice form-error" role="alert">最多 {MAX_GOAL} 字</p>}
+      {error && <p className="agent-notice form-error" role="alert">{error}</p>}
+    </form>
+  </section>
+
+  if (fullPage) return <Frame>{conversation}</Frame>
+  return <>
+    {entry && createPortal(<AgentEntry goal={goal} onGoal={updateGoal} locked={locked}
+      maxLength={MAX_GOAL} upload={upload} onSubmit={() => {
+        open()
+        if (canSend) void send()
+      }} />, entry)}
+    <AgentDrawer open={drawerOpen} onOpen={open} onClose={() => setDrawerOpen(false)} pending={pending}>
+      {conversation}
+    </AgentDrawer>
+  </>
+}
+
+function CaseCreationResult({ creation }: { creation: NonNullable<AgentTurn['caseCreation']> }) {
+  const pending = creation.run && isRunPending(creation.run.status)
+  const passed = creation.run?.status === 'passed'
+  const failed = creation.run && !pending && !passed
+  return <section className="agent-case-creation" data-status={creation.run ? creation.run.status : creation.status} aria-label="用例草稿">
+    <div className="agent-case-creation-head"><Sparkles size={15} aria-hidden="true" /><strong>用例草稿库</strong><span>{creation.draftCount} 条</span></div>
+    <p>{pending
+      ? `已写入草稿库，正在${creation.environmentName ? `「${creation.environmentName}」` : ''}自动验证。通过项会自动加入正式用例库，未通过项保留在草稿库。`
+      : creation.run
+        ? passed
+          ? '自动验证完成：执行通过的草稿已加入正式用例库，未通过项仍保留在草稿库。'
+          : failed
+            ? '自动验证结束：未通过的草稿仍保留在草稿库，可查看执行报告定位原因。'
+            : '自动验证状态已更新，请查看执行结果。'
+      : '此历史批次尚未执行。请在草稿库核对状态。'}</p>
+    <div className="agent-execution-meta"><span>批次 {creation.batchId}</span>{creation.truncated && <span>仅验证前 20 条</span>}</div>
+    {creation.flow && <p><b>业务流：</b>{creation.flow.steps} 步。{creation.flow.description}</p>}
+  </section>
+}
+
+function AgentAnswer({ answer, reportIds }: Reply) {
+  if (!reportIds?.length) return <p>{answer}</p>
+  const knownIds = new Set(reportIds)
+  return <p>{answer.split(/(`\b[0-9a-f]{12}\b`|\b[0-9a-f]{12}\b)/gi).map((part, index) => {
+    const label = part.replace(/^`|`$/g, '')
+    const id = label.toLowerCase()
+    return index % 2 && knownIds.has(id)
+      ? <ReportLink key={index} id={id} label={label} inline />
+      : part
+  })}</p>
+}
+
+function ReportLink({ id, label, inline }: { id: string; label: string; inline?: boolean }) {
+  return <a className="agent-report-link" href={`#/agent?report=${id}`} aria-haspopup="dialog" aria-label={`查看报告 ${id}`}>
+    {label}{!inline && <ArrowRight size={14} aria-hidden="true" />}
+  </a>
+}
+
+function ExecutionResult({ execution, onRetry, onManageEnvironments }: {
+  execution: AgentExecution; onRetry: () => void; onManageEnvironments: () => void
+}) {
+  if (execution.state === 'starting') return <div className="agent-execution" role="status">
+    <div className="agent-execution-status"><LoaderCircle size={16} className="spin" aria-hidden="true" /><strong>正在提交测试</strong></div>
+  </div>
+  if (execution.state === 'interrupted') return <div className="agent-execution" data-status="error" role="status">
+    <div className="agent-execution-status"><AlertCircle size={16} aria-hidden="true" /><strong>未能确认提交结果</strong></div>
+    <p>刷新前未收到报告 ID。请先到测试报告确认是否已提交，再决定是否重新运行。</p>
+  </div>
+  if (execution.state === 'blocked') return <div className="agent-execution" data-status="error" role="status">
+    <div className="agent-execution-status"><AlertCircle size={16} aria-hidden="true" /><strong>未能启动测试</strong></div>
+    <p>{execution.message}</p>
+    {!!execution.issues?.length && <PreflightIssueList issues={execution.issues} />}
+    {execution.issues?.some((issue) => !!issue.missingVariables?.length) &&
+      <button type="button" className="button-secondary" onClick={onManageEnvironments}>去环境管理</button>}
+  </div>
+
+  const { summary, failure, loadFailed } = execution
+  const pending = isRunPending(summary.status)
+  const Icon = loadFailed ? AlertCircle : summary.status === 'queued' ? Clock3 : pending ? LoaderCircle : summary.status === 'passed' ? CheckCircle2 : AlertCircle
+  return <section className="agent-execution" data-status={loadFailed ? 'error' : summary.status} aria-label="测试执行结果">
+    <div className="agent-execution-top">
+      <div className="agent-execution-status" role="status">
+        <Icon size={16} className={summary.status === 'running' && !loadFailed ? 'spin' : undefined} aria-hidden="true" />
+        <strong>{loadFailed ? '暂时无法更新状态' : runStatusText[summary.status]}</strong>
+      </div>
+      {(!pending || loadFailed) && <ReportLink id={summary.id} label="查看报告" />}
+    </div>
+    <strong className="agent-execution-name">{summary.name}</strong>
+    <div className="agent-execution-meta"><span>{summary.environmentName}</span><time dateTime={summary.startedAt}>{formatDate(summary.startedAt)}</time><code>{summary.id}</code></div>
+    {pending ? <p>执行范围：{summary.caseTotal} 条用例{summary.skippedCount > 0 && ` · 已跳过 ${summary.skippedCount} 条`}</p>
+      : <dl className="agent-execution-counts">
+        <div><dt>执行</dt><dd>{summary.caseTotal}</dd></div>
+        <div><dt>通过</dt><dd>{summary.passCount}</dd></div>
+        <div><dt>失败</dt><dd>{summary.failCount}</dd></div>
+        <div><dt>跳过</dt><dd>{summary.skippedCount}</dd></div>
+      </dl>}
+    {failure && <p className="agent-execution-failure"><b>首个失败：</b>{failure.name}{failure.detail && <span>{failure.detail}</span>}</p>}
+    {loadFailed && <button className="button-secondary" type="button" onClick={onRetry}>刷新状态</button>}
+  </section>
+}
+
+function UserMessage({ text, attachment }: { text: string; attachment?: string }) {
+  return <div className="agent-user-message" aria-label="你的消息">
+    <p>{text}</p>
+    {attachment && <small><Paperclip size={13} aria-hidden="true" />{attachment}</small>}
+  </div>
+}
+

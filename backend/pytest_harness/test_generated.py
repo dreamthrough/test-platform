@@ -1,0 +1,349 @@
+import json
+import os
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import pytest
+import requests
+
+from backend.environment_login import TOKEN_VARIABLE, bearer_token, direct_test_session, needs_environment_token, response_access_token
+from backend.pytest_harness.diagnostics import (
+    MissingFieldsError, deferred_auth_fields, is_empty, missing_request_fields, needs_required_check,
+    redact_text, response_business_code, response_diagnostics,
+)
+from backend.pytest_harness.variables import VariableError, resolve_auth, resolve_case, response_value
+from backend.pytest_harness.shop_order import OrderRun
+from backend.pytest_harness.recovery import record_recovery, send_with_recovery
+
+
+def load_cases():
+    path = os.environ.get("AGENT_CASES_PATH")
+    return json.loads(Path(path).read_text(encoding="utf-8")) if path else []
+
+
+def make_auth(auth, session):
+    mode = auth.get("mode", "none")
+    headers = {}
+    query = {}
+    basic = None
+    if mode == "bearer" and auth.get("token"):
+        headers["Authorization"] = "Bearer " + auth["token"]
+    elif mode == "basic":
+        basic = (auth.get("username", ""), auth.get("password", ""))
+    elif mode == "api_key_header" and auth.get("apiKey"):
+        headers[auth.get("apiKeyName") or "X-API-Key"] = auth["apiKey"]
+    elif mode == "api_key_query" and auth.get("apiKey"):
+        query[auth.get("apiKeyName") or "api_key"] = auth["apiKey"]
+    elif mode == "oauth2":
+        token_url = auth.get("tokenUrl")
+        if token_url and auth.get("clientId"):
+            response = session.post(token_url, data={"grant_type": "client_credentials", "client_id": auth["clientId"],
+                                                     "client_secret": auth.get("clientSecret", ""), "scope": auth.get("scope", "")}, timeout=10)
+            response.raise_for_status()
+            token = response.json().get("access_token")
+            if token:
+                headers["Authorization"] = "Bearer " + token
+    return headers, query, basic
+
+
+def safe_preview(payload, secrets=(), *, truncate=True):
+    sensitive = ("password", "token", "secret", "authorization", "api_key", "apikey", "cookie", "credential")
+    if any(type(payload) is type(secret) and payload == secret for secret in secrets):
+        return "[已脱敏]"
+    if isinstance(payload, dict):
+        items = list(payload.items())[:60] if truncate else payload.items()
+        return {
+            redact_text(key, secrets): "[已脱敏]" if any(marker in key.lower() for marker in sensitive)
+            else safe_preview(value, secrets, truncate=truncate) for key, value in items
+        }
+    if isinstance(payload, list):
+        return [safe_preview(value, secrets, truncate=truncate) for value in (payload[:20] if truncate else payload)]
+    if isinstance(payload, str):
+        text = redact_text(payload, secrets)
+        return text[:800] if truncate else text
+    return payload
+
+
+def request_body_secrets(body):
+    if isinstance(body, list):
+        for item in body:
+            yield from request_body_secrets(item)
+    elif isinstance(body, dict):
+        for key, value in body.items():
+            if isinstance(value, str) and any(marker in key.lower() for marker in ("password", "token", "secret", "signature", "credential", "apikey", "api_key")):
+                yield value
+            else:
+                yield from request_body_secrets(value)
+
+
+def flow_step_auth(step, environment_auth, variables, flow_token):
+    if step.get("authOverride") == "none":
+        return {}, None
+    mode = environment_auth.get("mode")
+    if step.get("loginEndpoint") and mode == "bearer":
+        return {}, None
+    explicit = any(key.lower() == "authorization" and not is_empty(value) for key, value in (step.get("headers") or {}).items())
+    bearer = None if explicit else flow_token
+    if (explicit or bearer) and mode in ("bearer", "basic", "oauth2"):
+        return {}, bearer
+    auth = resolve_auth(environment_auth, variables)
+    if (explicit or bearer) and mode == "api_key_header" and (auth.get("apiKeyName") or "").lower() == "authorization":
+        return {}, bearer
+    return auth, bearer
+
+
+def request_step(step, session, base_url, auth, variable_secrets, *, flow_token=None):
+    path = step.get("path", "")
+    for key, value in (step.get("pathValues") or {}).items():
+        if not is_empty(value) or not needs_required_check(step):
+            path = path.replace("{" + key + "}", quote("" if value is None else str(value), safe=""))
+    headers = dict(step.get("headers") or {})
+    query = dict(step.get("query") or {})
+    if needs_required_check(step):
+        missing = missing_request_fields(step, path, query, headers,
+                                         deferred=deferred_auth_fields(step, auth, may_have_flow_token=bool(flow_token)),
+                                         defer_cookies=True)
+        if missing:
+            raise MissingFieldsError([redact_text(field, variable_secrets) for field in missing])
+    if step.get("authOverride") == "none":
+        auth_headers, auth_query, basic = {}, {}, None
+    else:
+        auth_headers, auth_query, basic = make_auth(auth, session)
+        if flow_token:
+            auth_headers["Authorization"] = "Bearer " + flow_token
+    injected_headers = {key.lower() for key in auth_headers}
+    headers = {key: value for key, value in headers.items() if key.lower() not in injected_headers}
+    headers.update(auth_headers)
+    query.update(auth_query)
+    body = step.get("body")
+    secret_values = [*variable_secrets, *auth_query.values(), *auth_headers.values(), *request_body_secrets(body)]
+    secret_values.extend(value for key, value in headers.items() if any(marker in key.lower() for marker in ("authorization", "token", "secret", "api-key", "apikey", "cookie")))
+    secret_values.extend(str(auth.get(key)) for key in ("token", "password", "clientSecret", "apiKey") if auth.get(key))
+    if basic:
+        secret_values.append(basic[1])
+    final_url = base_url.rstrip("/") + "/" + path.lstrip("/")
+    if needs_required_check(step):
+        headers = {key: value for key, value in headers.items() if not is_empty(value)}
+        query = {key: value for key, value in query.items() if not is_empty(value)}
+    diagnostic_headers = headers.copy()
+    if basic:
+        diagnostic_headers["Authorization"] = "Basic [已脱敏]"
+    if any(param["in"] == "cookie" for param in (step.get("requestContract") or {}).get("params", [])):
+        prepared = session.prepare_request(requests.Request(step["method"], final_url, headers=headers))
+        diagnostic_headers["Cookie"] = prepared.headers.get("Cookie", "")
+    missing = missing_request_fields(step, path, query, diagnostic_headers)
+    if missing and needs_required_check(step):
+        raise MissingFieldsError([redact_text(field, secret_values) for field in missing])
+
+    def send():
+        return session.request(step["method"].upper(), final_url, params=query, headers=headers,
+                               json=body, auth=basic, timeout=int(os.environ.get("AGENT_TIMEOUT", "10")))
+
+    started = time.perf_counter()
+    response = send_with_recovery(step, send, secret_values)
+    duration = round((time.perf_counter() - started) * 1000, 1)
+    return response, duration, path, secret_values, missing if response.status_code != int(step["expectedStatus"]) else []
+
+
+def response_preview(response, secrets):
+    try:
+        return safe_preview(response.json(), secrets)
+    except ValueError:
+        return "非 JSON 响应正文已省略"
+
+
+def normalized_business_codes(values):
+    return [str(value).strip() for value in values or []
+            if isinstance(value, (int, str)) and not isinstance(value, bool) and str(value).strip()]
+
+
+def business_code_matches(actual, expected):
+    expected_values = normalized_business_codes(expected)
+    if not expected_values:
+        return True
+    return actual is not None and str(actual).strip() in expected_values
+
+
+def business_code_message(actual, expected):
+    expected_values = normalized_business_codes(expected)
+    if not expected_values:
+        return ""
+    actual_label = "未返回" if actual is None else str(actual)
+    return f"业务码 {actual_label}，预期业务码 {' / '.join(expected_values)}"
+
+
+def response_assertions(response, expected_status, expected_codes):
+    actual_code = response_business_code(response)
+    status_matched = response.status_code == int(expected_status)
+    code_matched = business_code_matches(actual_code, expected_codes)
+    messages = []
+    if not status_matched:
+        messages.append(f"HTTP {response.status_code}，预期 HTTP {expected_status}")
+    if not code_matched:
+        messages.append(business_code_message(actual_code, expected_codes))
+    return status_matched and code_matched, actual_code, messages
+
+
+def capture_response(step, response, variables, secrets, successful):
+    for capture in step.get("captures") or []:
+        name, pointer = capture["name"], capture["pointer"]
+        try:
+            value = response_value(response.json(), pointer)
+        except (KeyError, IndexError, ValueError):
+            if successful:
+                raise VariableError(f"无法从响应 {pointer} 提取变量 flow.{name}") from None
+            continue
+        if capture.get("secret", True):
+            secrets.append(value)
+        if successful:
+            variables[f"flow.{name}"] = value
+
+
+def run_flow(case, session, base_url, auth, variables, secrets):
+    variables = dict(variables)
+    results = []
+    started = time.perf_counter()
+    failed = None
+    flow_token = None
+    shop = OrderRun(variables, lambda step: _request_flow_step(
+        step, session, base_url, auth, variables, secrets, flow_token
+    )) if any(step.get('shopAction') for step in case['steps']) else None
+    for index, step in enumerate(case["steps"]):
+        expected = int(step.get("expectedStatus", 200))
+        expected_codes = step.get("expectedBusinessCodes") or []
+        detail = {"name": step.get("name") or step["path"], "method": step["method"],
+                  "path": step["path"], "expectedStatus": expected}
+        if expected_codes:
+            detail["expectedBusinessCodes"] = expected_codes
+        results.append(detail)
+        if failed:
+            detail.update(outcome="skipped", message="前置步骤失败")
+            continue
+        response = None
+        recovery_error = None
+        request_secrets = []
+        detail['evidence'] = []
+        try:
+            if shop and step.get('shopAction'):
+                shop.execute(step, detail)
+                detail['outcome'] = 'passed'
+            else:
+                resolved = resolve_case(step, variables)
+                environment_token = bearer_token(variables.get(TOKEN_VARIABLE)) if auth.get("mode") == "bearer" and needs_environment_token(step) else None
+                request_auth, bearer = flow_step_auth(resolved, auth, variables, flow_token or environment_token)
+                response, duration, path, request_secrets, missing = request_step(resolved, session, base_url, request_auth, secrets, flow_token=bearer)
+                detail.update(actualStatus=response.status_code, durationMs=duration, path=redact_text(path, request_secrets))
+                actual_code = response_business_code(response)
+                if actual_code is not None:
+                    detail["actualBusinessCode"] = actual_code
+                if missing:
+                    detail["missingFields"] = [redact_text(field, request_secrets) for field in missing]
+                matched, actual_code, messages = response_assertions(response, expected, expected_codes)
+                access_token = response_access_token(response)
+                if access_token:
+                    secrets.append(access_token)
+                    if matched and 200 <= response.status_code < 300:
+                        flow_token = access_token
+                        variables[TOKEN_VARIABLE] = access_token
+                login_needs_token = step.get('loginEndpoint') and 200 <= expected < 300 and any(
+                    needs_environment_token(later)
+                    for later in case['steps'][index + 1:]
+                )
+                if matched and login_needs_token and not access_token:
+                    raise VariableError('登录响应缺少 Bearer access_token，后续依赖步骤已阻止')
+                capture_response(step, response, variables, secrets, matched)
+                if not matched:
+                    detail.update(outcome="failed", message="；".join(messages))
+                else:
+                    detail["outcome"] = "passed"
+        except MissingFieldsError as error:
+            detail.update(outcome="failed", message=str(error), missingFields=error.fields, preflightBlocked=True)
+        except VariableError as error:
+            detail.update(outcome="failed", message=str(error))
+        except requests.RequestException as error:
+            recovery_error = error
+            detail.update(outcome="error", message=f"{type(error).__name__}: 请求未能完成，请检查目标服务状态与网络连接")
+        if response is not None:
+            record_recovery(detail, response, passed=detail.get("outcome") == "passed")
+            detail["responsePreview"] = response_preview(response, [*request_secrets, *secrets])
+            if detail["outcome"] != "passed":
+                detail.update(response_diagnostics(detail["responsePreview"]))
+        elif recovery_error is not None:
+            record_recovery(detail, recovery_error, passed=False)
+        if detail.get('recovery'):
+            detail['recovery']['outcome'] = 'passed' if detail['outcome'] == 'passed' else 'failed'
+        if detail["outcome"] != "passed":
+            failed = detail
+    result = {"id": case.get("id"), "name": case["name"], "method": "FLOW", "path": f"{len(case['steps'])} 个步骤", "expectedStatus": 200,
+              "durationMs": round((time.perf_counter() - started) * 1000, 1), "steps": results}
+    if failed:
+        cause = failed.get('message') or failed.get('responseMessage')
+        result["message"] = f"流程步骤失败：{failed['name']}" + (f"；{cause}" if cause else "")
+    return result, failed is None
+
+
+def _request_flow_step(step, session, base_url, auth, variables, secrets, flow_token):
+    resolved = resolve_case(step, variables)
+    environment_token = bearer_token(variables.get(TOKEN_VARIABLE)) if auth.get('mode') == 'bearer' and needs_environment_token(step) else None
+    request_auth, bearer = flow_step_auth(resolved, auth, variables, flow_token or environment_token)
+    return request_step(resolved, session, base_url, request_auth, secrets, flow_token=bearer)
+
+
+@pytest.mark.parametrize("case", load_cases(), ids=lambda item: item.get("name", item.get("id", "case")))
+def test_generated_case(case, request):
+    # conftest replaces the parametrized value with a safe summary for Allure.
+    # Restore the original request only inside the harness execution path.
+    case = getattr(request.node, "_agent_original_case", case)
+    base_url = os.environ["AGENT_BASE_URL"]
+    auth = json.loads(os.environ.get("AGENT_AUTH_JSON", "{}"))
+    variables = json.loads(os.environ.get("AGENT_VARIABLES_JSON", "{}"))
+    variable_secrets = [variables[name] for name in json.loads(os.environ.get("AGENT_SECRET_VARIABLES_JSON", "[]"))]
+    if case.get("authOverride") == "none":
+        auth = {"mode": "none"}
+    if case.get("steps"):
+        with direct_test_session() as session:
+            result, passed = run_flow(case, session, base_url, auth, variables, variable_secrets)
+        request.node._api_result = result
+        assert passed
+        return
+    try:
+        environment_token = bearer_token(variables.get(TOKEN_VARIABLE)) if auth.get("mode") == "bearer" and needs_environment_token(case) else None
+        case = resolve_case(case, variables)
+        auth, bearer = flow_step_auth(case, auth, variables, environment_token)
+    except VariableError as error:
+        request.node._api_result = {"id": case.get("id"), "name": case["name"], "method": case["method"], "path": case["path"],
+                                    "expectedStatus": case["expectedStatus"], "message": str(error)}
+        pytest.fail(str(error), pytrace=False)
+    started = time.perf_counter()
+    response = None
+    try:
+        with direct_test_session() as session:
+            response, duration, path, secrets, missing = request_step(case, session, base_url, auth, variable_secrets, flow_token=bearer)
+        preview = response_preview(response, secrets)
+        expected_codes = case.get("expectedBusinessCodes") or []
+        matched, actual_code, messages = response_assertions(response, case["expectedStatus"], expected_codes)
+        request.node._api_result = {"id": case.get("id"), "name": case["name"], "method": case["method"], "path": redact_text(path, secrets),
+                                    "expectedStatus": int(case["expectedStatus"]), "actualStatus": response.status_code,
+                                    "durationMs": duration, "responsePreview": preview}
+        if expected_codes:
+            request.node._api_result["expectedBusinessCodes"] = expected_codes
+        if actual_code is not None:
+            request.node._api_result["actualBusinessCode"] = actual_code
+        if messages:
+            request.node._api_result.update(message="；".join(messages), **response_diagnostics(preview))
+            if missing and response.status_code != int(case["expectedStatus"]):
+                request.node._api_result["missingFields"] = [redact_text(field, secrets) for field in missing]
+        record_recovery(request.node._api_result, response, passed=matched)
+        assert matched, "；".join(messages)
+    except MissingFieldsError as error:
+        request.node._api_result = {"id": case.get("id"), "name": case["name"], "method": case["method"], "path": redact_text(case["path"], variable_secrets),
+                                    "expectedStatus": int(case["expectedStatus"]), "message": str(error),
+                                    "missingFields": error.fields, "preflightBlocked": True}
+        pytest.fail(str(error), pytrace=False)
+    except requests.RequestException as error:
+        request.node._api_result = {"id": case.get("id"), "name": case["name"], "method": case["method"], "path": redact_text(case["path"], variable_secrets),
+                                    "expectedStatus": int(case["expectedStatus"]), "message": f"{type(error).__name__}: 请求未能完成，请检查目标服务状态与网络连接",
+                                    "durationMs": round((time.perf_counter() - started) * 1000, 1)}
+        record_recovery(request.node._api_result, error, passed=False)
+        pytest.fail(request.node._api_result["message"], pytrace=False)

@@ -1,0 +1,119 @@
+.module-footer button:first-child[aria-current='page'] {
+  border-radius: var(--radius);
+  color: var(--accent-strong);
+  background: var(--accent-pale);
+  font-weight: 700;
+}
+
+.ai-connection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(240px, 23vw, 290px);
+  align-items: start;
+  gap: 14px;
+}
+
+.ai-config { min-width: 0; }
+.ai-config .settings-section-head h2, .ai-context h2 { color: var(--ink); font-size: 15px; }
+.ai-config fieldset { display: grid; min-width: 0; gap: 10px; margin: 0; padding: 0; border: 0; }
+.ai-config p { margin: 0; }
+
+.ai-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 296px;
+  gap: 3px;
+  margin: 17px 0;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--soft-pane);
+}
+.ai-modes button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #53666e;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ai-modes button:hover:not(:disabled) { color: var(--accent-strong); }
+.ai-modes button[aria-pressed='true'] { border-color: var(--line-dark); background: #fff; color: var(--accent-strong); }
+.ai-modes svg, .ai-field-note svg, .ai-feedback svg { flex: 0 0 auto; }
+
+.ai-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 12px; }
+.ai-field-wide { grid-column: 1 / -1; }
+.ai-fields .form-field :is(input, select) { height: 36px; }
+.ai-fields input { font-family: 'DM Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+.ai-fields input::placeholder { color: #62737a; }
+.ai-fields .ai-field-note { display: flex; align-items: flex-start; gap: 6px; color: #53666e; }
+.ai-field-note svg { margin-top: 2px; color: var(--blue); }
+
+.ai-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 17px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.ai-actions > button { min-height: 36px; padding-inline: 12px; }
+.ai-actions > .button-primary { min-width: 122px; }
+.ai-config .ai-feedback { display: flex; align-items: center; gap: 7px; margin-top: 14px; padding: 8px 9px; border-radius: 4px; font-size: 14px; }
+.ai-feedback.ai-ready { background: var(--accent-pale); }
+.ai-ready { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-strong); font-weight: 600; }
+.ai-muted { color: #53666e; }
+
+.ai-agent-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.ai-agent-heading h3 { margin: 0; color: var(--ink); font-size: 14px; }
+.ai-agents { display: grid; border: 1px solid var(--line); border-radius: var(--radius); }
+.ai-agent {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 49px;
+  padding: 8px 10px;
+  font-size: 14px;
+}
+.ai-agent + .ai-agent { border-top: 1px solid var(--line); }
+.ai-agent:has(input:enabled) { cursor: pointer; }
+.ai-agent:has(input:checked) { background: var(--accent-pale); }
+.ai-agent input { margin: 0; accent-color: var(--accent); }
+.ai-agent small { display: block; color: #53666e; overflow-wrap: anywhere; }
+
+.ai-context { padding-inline: 15px; }
+.ai-context section { padding-block: 14px; }
+.ai-context section + section { border-top: 1px solid var(--line); }
+.ai-context h2 { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; }
+.ai-context h2 svg { color: var(--accent); }
+.ai-context p, .ai-saved { margin: 0; color: #53666e; font-size: 14px; line-height: 1.55; }
+.ai-context p + p { margin-top: 8px; }
+.ai-saved { display: grid; gap: 3px; }
+.ai-saved strong { color: var(--ink); overflow-wrap: anywhere; }
+
+.generation-ai-config { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 5px; color: #53666e; font-size: 14px; }
+
+@media (max-width: 960px) {
+  .ai-connection { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 600px) {
+  .ai-fields { grid-template-columns: minmax(0, 1fr); }
+  .ai-modes { max-width: none; }
+  .ai-modes button, .ai-fields .form-field :is(input, select), .ai-actions > button { min-height: 40px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-config button { transition: none; }
+  .ai-config button:hover { transform: none; }
+  .ai-config .spin { animation: none; }
+}
