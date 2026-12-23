@@ -361,8 +361,14 @@ def run_pytest(run_id: str, env: dict[str, Any], cases: list[dict[str, Any]]) ->
     cases_path.write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
     process_env = os.environ.copy()
     process_env.pop('AGENT_CHECKPOINT_PATH', None)
+    process_env.pop('AGENT_SETUP_STEPS_JSON', None)
+    process_env.pop('AGENT_TEARDOWN_STEPS_JSON', None)
     if env.get('recovery_policy'):
         process_env['AGENT_CHECKPOINT_PATH'] = str(result_dir / 'progress.jsonl')
+    if env.get('setup_steps'):
+        process_env['AGENT_SETUP_STEPS_JSON'] = json.dumps(env['setup_steps'], ensure_ascii=False)
+    if env.get('teardown_steps'):
+        process_env['AGENT_TEARDOWN_STEPS_JSON'] = json.dumps(env['teardown_steps'], ensure_ascii=False)
     process_env.update({
         "AGENT_CASES_PATH": str(cases_path), "AGENT_RESULTS_PATH": str(results_path),
         "ALLURE_RESULTS_DIR": str(allure_dir),

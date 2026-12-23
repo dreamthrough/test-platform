@@ -34,6 +34,7 @@ TABLE_ORDER = (
     "cases",
     "case_drafts",
     "datasets",
+    "data_recipes",
     "flows",
     "suites",
     "suite_cases",

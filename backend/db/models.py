@@ -244,6 +244,8 @@ suites = Table(
     Column("name", Text, nullable=False),
     Column("kind", Text, nullable=False),
     Column("description", Text, nullable=False),
+    Column("setup_recipe_id", Text, nullable=True),
+    Column("teardown_recipe_id", Text, nullable=True),
     Column("updated_at", Text, nullable=False),
 )
 Index("suites_project_name_lower_uq", suites.c.project_id, func.lower(suites.c.name), unique=True)
@@ -434,6 +436,8 @@ test_plans = Table(
     Column("notify_channel", Text, nullable=False, server_default="none"),
     Column("notify_on", Text, nullable=False, server_default="failure"),
     Column("notify_webhook_ciphertext", Text, nullable=True),
+    Column("setup_recipe_id", Text, nullable=True),
+    Column("teardown_recipe_id", Text, nullable=True),
     Column("last_triggered_at", Text, nullable=True),
     Column("created_by", Text, nullable=True),
     Column("created_at", Text, nullable=False),
@@ -505,3 +509,20 @@ healing_proposals = Table(
 )
 Index("healing_proposals_by_project", healing_proposals.c.project_id, healing_proposals.c.created_at)
 Index("healing_proposals_by_run", healing_proposals.c.run_id)
+
+data_recipes = Table(
+    "data_recipes",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("project_id", Text, nullable=False, server_default="default"),
+    Column("name", Text, nullable=False),
+    Column("description", Text, nullable=False, server_default=""),
+    Column("kind", Text, nullable=False),  # 'setup' | 'teardown'
+    Column("environment_id", Text, nullable=True),
+    Column("steps_json", Text, nullable=False, server_default="[]"),
+    Column("enabled", Integer, nullable=False, server_default="1"),
+    Column("created_by", Text, nullable=True),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+)
+Index("data_recipes_by_project", data_recipes.c.project_id, data_recipes.c.kind)

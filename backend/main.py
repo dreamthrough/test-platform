@@ -139,6 +139,7 @@ from .routers import healing as healing_router  # noqa: E402
 from .routers import plans as plans_router  # noqa: E402
 from .routers import projects as projects_router  # noqa: E402
 from .routers import providers as providers_router  # noqa: E402
+from .routers import recipes as recipes_router  # noqa: E402
 from .routers import runs as runs_router  # noqa: E402
 from .routers import specs as specs_router  # noqa: E402
 from .routers import workspace_state as workspace_state_router  # noqa: E402
@@ -208,6 +209,7 @@ app.include_router(specs_router.router)
 app.include_router(environments_router.router)
 app.include_router(cases_router.router)
 app.include_router(flows_router.router)
+app.include_router(recipes_router.router)
 app.include_router(runs_router.router)
 app.include_router(healing_router.router)
 app.include_router(plans_router.router)

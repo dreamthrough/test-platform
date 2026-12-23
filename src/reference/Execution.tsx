@@ -1,5 +1,5 @@
 import { useContext, useEffect, useState } from 'react'
-import { Platform, Empty, Frame, Icon, Pills, Primary, SearchBox, Stamp, Tag, elapsed, percent } from './Layout'
+import { Platform, Empty, Frame, Icon, Pills, SearchBox, Stamp, Tag, elapsed, percent } from './Layout'
 import { Table } from './Table'
 import { api } from '../lib/api'
 import { formatDate } from '../lib/formatDate'
@@ -102,20 +102,5 @@ export function ReportDetail({id,onRun,busy,environment}: {id:string;onRun:Run;b
       </tr>)}</Table>
       <div className="toolbar"><button className="btn" onClick={() => showRun(id)}>查看完整报告 / Allure</button><a className="btn" href={'#/agent?report='+id}>在测试 Agent 中查看</a></div>
     </div>
-  </Frame>
-}
-
-export function DatasetsPage({datasets,onImport}: {datasets:{id:string;name:string;source:string;rowCount:number;updatedAt:string}[];onImport:()=>void}) {
-  const [type,setType] = useState('全部')
-  const [id,setId] = useState('')
-  const rows = type === '前置数据' || type === '全部' ? datasets : []
-  const current = rows.find(d => d.id===id) || rows[0]
-  return <Frame count={datasets.length+' 个夹具'} actions={<Primary onClick={onImport}>新建夹具</Primary>}>
-    <div className="split split--wide"><div className="card"><div className="toolbar"><Pills labels={['全部','前置数据','清理钩子','变量集']} values={datasets.map(() => '前置数据')} value={type} set={setType}/><span className="grow"/><button className="btn" onClick={onImport}><Icon name="plus"/>新建夹具</button></div>
-      <Table view="fixtures" empty={!rows.length ? type === '变量集' ? '变量集在测试环境中管理' : type === '清理钩子' ? '当前引擎尚未接入清理钩子' : '导入数据集，准备测试数据' : undefined}>{rows.map(d => <tr key={d.id} className="clickable" onClick={() => setId(d.id)}><td><span className="strong">{d.name}</span><span className="sub">{d.rowCount} 条数据</span></td><td><Tag value="前置数据"/></td><td>生成用例</td><td>—</td><td><Stamp date={d.updatedAt}/></td><td className="actions"><button className="btn--link small">详情</button></td></tr>)}</Table>
-      <div className="card__body small muted">共 {rows.length} 个夹具</div>
-    </div><div className="stack-4"><div className="card">{current ? <><div className="card__head"><div className="card__title">{current.name}</div><Tag value="前置数据"/></div><div className="card__body"><dl className="kv"><dt>数据来源</dt><dd>{current.source}</dd><dt>数据行数</dt><dd>{current.rowCount}</dd><dt>更新时间</dt><dd>{formatDate(current.updatedAt)}</dd></dl></div></> : <Empty>选择夹具查看详情</Empty>}</div>
-      <div className="card"><div className="card__head"><div className="card__title">并行与隔离</div></div><ul className="list"><li><span className="t">前置数据<span>生成用例时可选择导入的数据集。</span></span></li><li><a className="btn--link small" href="#/environment">维护环境变量集</a></li></ul></div>
-    </div></div>
   </Frame>
 }

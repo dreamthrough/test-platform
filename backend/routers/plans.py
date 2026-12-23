@@ -33,6 +33,8 @@ class PlanPayload(BaseModel):
     notifyOn: Literal["failure", "always"] = "failure"
     notifyWebhookUrl: str | None = None
     clearWebhook: bool = False
+    setupRecipeId: str | None = None
+    teardownRecipeId: str | None = None
 
 
 class ManualTriggerRequest(BaseModel):
@@ -124,8 +126,9 @@ def create_plan(body: PlanPayload, auth: AuthContext = require_project("qa", tok
             """INSERT INTO test_plans
                (id, project_id, name, description, environment_id, target_type, target_ids_json,
                 cron_expr, timezone, enabled, concurrency_policy, pass_rate_threshold,
-                notify_channel, notify_on, notify_webhook_ciphertext, created_by, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                notify_channel, notify_on, notify_webhook_ciphertext,
+                setup_recipe_id, teardown_recipe_id, created_by, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 plan_id,
                 auth.project_id,
@@ -142,6 +145,8 @@ def create_plan(body: PlanPayload, auth: AuthContext = require_project("qa", tok
                 body.notifyChannel,
                 body.notifyOn,
                 encrypted_webhook,
+                body.setupRecipeId or None,
+                body.teardownRecipeId or None,
                 auth.user_id,
                 now_str,
                 now_str,
@@ -173,7 +178,8 @@ def update_plan(plan_id: str, body: PlanPayload, auth: AuthContext = require_pro
             """UPDATE test_plans
                SET name=?, description=?, environment_id=?, target_type=?, target_ids_json=?,
                    cron_expr=?, timezone=?, enabled=?, concurrency_policy=?, pass_rate_threshold=?,
-                   notify_channel=?, notify_on=?, notify_webhook_ciphertext=?, updated_at=?
+                   notify_channel=?, notify_on=?, notify_webhook_ciphertext=?,
+                   setup_recipe_id=?, teardown_recipe_id=?, updated_at=?
                WHERE id=? AND project_id=?""",
             (
                 name,
@@ -189,6 +195,8 @@ def update_plan(plan_id: str, body: PlanPayload, auth: AuthContext = require_pro
                 body.notifyChannel,
                 body.notifyOn,
                 next_webhook,
+                body.setupRecipeId or None,
+                body.teardownRecipeId or None,
                 now_str,
                 plan_id,
                 auth.project_id,

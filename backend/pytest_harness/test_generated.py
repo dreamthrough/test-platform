@@ -186,19 +186,92 @@ def response_assertions(response, expected_status, expected_codes):
     return status_matched and code_matched, actual_code, messages
 
 
-def capture_response(step, response, variables, secrets, successful):
+def capture_response(step, response, variables, secrets, successful, *, prefix="flow"):
     for capture in step.get("captures") or []:
         name, pointer = capture["name"], capture["pointer"]
         try:
             value = response_value(response.json(), pointer)
         except (KeyError, IndexError, ValueError):
             if successful:
-                raise VariableError(f"无法从响应 {pointer} 提取变量 flow.{name}") from None
+                raise VariableError(f"无法从响应 {pointer} 提取变量 {prefix}.{name}") from None
             continue
         if capture.get("secret", True):
             secrets.append(value)
         if successful:
-            variables[f"flow.{name}"] = value
+            variables[f"{prefix}.{name}"] = value
+            if prefix != "flow":
+                variables[f"flow.{name}"] = value
+
+
+def execute_recipe_steps(steps, session, base_url, auth, variables, secrets, *, phase="setup"):
+    """Execute generic setup or teardown HTTP steps, exporting captured variables."""
+    results = []
+    recipe_token = None
+    for step in steps or []:
+        expected = int(step.get("expectedStatus", 200))
+        detail = {
+            "phase": phase,
+            "name": step.get("name") or step.get("path", phase),
+            "method": step["method"],
+            "path": step["path"],
+            "expectedStatus": expected,
+        }
+        try:
+            resolved = resolve_case(step, variables)
+            env_token = bearer_token(variables.get(TOKEN_VARIABLE)) if auth.get("mode") == "bearer" and needs_environment_token(step) else None
+            request_auth, bearer = flow_step_auth(resolved, auth, variables, recipe_token or env_token)
+            response, duration, path, req_secrets, _ = request_step(resolved, session, base_url, request_auth, secrets, flow_token=bearer)
+            matched, _, messages = response_assertions(response, expected, step.get("expectedBusinessCodes") or [])
+            access_token = response_access_token(response)
+            if access_token:
+                secrets.append(access_token)
+                if matched and 200 <= response.status_code < 300:
+                    recipe_token = access_token
+                    variables[TOKEN_VARIABLE] = access_token
+            capture_response(step, response, variables, secrets, matched, prefix="setup" if phase == "setup" else "teardown")
+            detail.update(
+                actualStatus=response.status_code,
+                durationMs=duration,
+                path=redact_text(path, req_secrets),
+                outcome="passed" if matched else "failed",
+            )
+            if not matched:
+                detail["message"] = "；".join(messages)
+        except Exception as error:
+            detail.update(outcome="failed", message=str(error))
+        results.append(detail)
+        if phase == "setup" and detail["outcome"] != "passed":
+            break
+    return results
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _session_recipes():
+    setup_raw = os.environ.get("AGENT_SETUP_STEPS_JSON")
+    teardown_raw = os.environ.get("AGENT_TEARDOWN_STEPS_JSON")
+    setup_steps = json.loads(setup_raw) if setup_raw else []
+    teardown_steps = json.loads(teardown_raw) if teardown_raw else []
+    shared_vars: dict = {}
+    shared_secrets: list = []
+    if setup_steps or teardown_steps:
+        base_url = os.environ.get("AGENT_BASE_URL", "")
+        auth = json.loads(os.environ.get("AGENT_AUTH_JSON", "{}"))
+        variables = json.loads(os.environ.get("AGENT_VARIABLES_JSON", "{}"))
+        secrets = [variables[name] for name in json.loads(os.environ.get("AGENT_SECRET_VARIABLES_JSON", "[]")) if name in variables]
+        if setup_steps and base_url:
+            with direct_test_session() as session:
+                execute_recipe_steps(setup_steps, session, base_url, auth, variables, secrets, phase="setup")
+            shared_vars = variables
+            shared_secrets = secrets
+        yield shared_vars, shared_secrets
+        if teardown_steps and base_url:
+            try:
+                with direct_test_session() as session:
+                    execute_recipe_steps(teardown_steps, session, base_url, auth, variables, secrets, phase="teardown")
+            except Exception:
+                pass
+    else:
+        yield shared_vars, shared_secrets
 
 
 def run_flow(case, session, base_url, auth, variables, secrets):
@@ -299,14 +372,16 @@ def _request_flow_step(step, session, base_url, auth, variables, secrets, flow_t
 
 
 @pytest.mark.parametrize("case", load_cases(), ids=lambda item: item.get("name", item.get("id", "case")))
-def test_generated_case(case, request):
+def test_generated_case(case, request, _session_recipes):
     # conftest replaces the parametrized value with a safe summary for Allure.
     # Restore the original request only inside the harness execution path.
     case = getattr(request.node, "_agent_original_case", case)
     base_url = os.environ["AGENT_BASE_URL"]
     auth = json.loads(os.environ.get("AGENT_AUTH_JSON", "{}"))
-    variables = json.loads(os.environ.get("AGENT_VARIABLES_JSON", "{}"))
-    variable_secrets = [variables[name] for name in json.loads(os.environ.get("AGENT_SECRET_VARIABLES_JSON", "[]"))]
+    recipe_vars, recipe_secrets = _session_recipes
+    variables = {**json.loads(os.environ.get("AGENT_VARIABLES_JSON", "{}")), **recipe_vars}
+    variable_secrets = [variables[name] for name in json.loads(os.environ.get("AGENT_SECRET_VARIABLES_JSON", "[]")) if name in variables]
+    variable_secrets.extend(recipe_secrets)
     if case.get("authOverride") == "none":
         auth = {"mode": "none"}
     if case.get("steps"):

@@ -45,7 +45,9 @@ docker compose up -d --build
 5. 进阶测试引擎与自愈闭环（M3）：
    - **通用断言引擎**：用例与业务流步骤支持配置 JSONPath、响应头、耗时阈值（`latency_ms`）和 JSON Schema 断言。
    - **OpenAPI 变更 Diff**：每次导入或 CI 同步新版文档时自动记录新增/变更/移除与破坏性变更，并定位受影响用例支持一键回归（`GET /api/specs/diffs`）。
-   - **失败诊断与自愈复测**：对失败报告一键诊断区分「用例契约过期 / 疑似服务 Bug / 环境凭据问题」，生成补丁 Diff 后可人工审批应用并自动触发复测（`POST /api/runs/{run_id}/diagnose`、`POST /api/healing/proposals/{id}/apply`）。
+   - **失败诊断与自愈复测**：对失败报告一键诊断区分「用例契约过期 / 疑似服务 Bug / 环境凭据问题」，支持接入项目/全局 AI 模型增强归因（强制禁止掩盖 5xx 异常），生成补丁 Diff 后可人工审批应用并自动触发复测（`POST /api/runs/{run_id}/diagnose`、`POST /api/healing/proposals/{id}/apply`）。
+   - **通用 Setup / Teardown 数据配方**：在「测试数据」配置可复用的前置造数（Setup，提取 `${setup.*}` 变量）与后置清理钩子（Teardown），并在「执行计划」绑定自动运行（`/api/recipes`）。
+   - **质量趋势与性能看板**：在「总览」面板展示每日通过率趋势、全局及接口级 P50/P95 延迟榜单、高频失败与不稳定（Flaky）用例识别（`GET /api/analytics/trends`）。
 6. 如需将本地历史 `.local/agent.sqlite3` 迁移至 PostgreSQL，运行：
 
 ```bash

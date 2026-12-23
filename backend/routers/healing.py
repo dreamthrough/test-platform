@@ -1,13 +1,19 @@
 """Failure diagnosis and human-in-the-loop self-healing API routes."""
 from __future__ import annotations
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Body
 from pydantic import BaseModel
 
+from ..ai_connection import AiConnection
 from ..security import AuthContext, require_project
 from ..services.healing import apply_proposal, diagnose_run, list_proposals, reject_proposal
 
 router = APIRouter()
+
+
+class DiagnoseRequest(BaseModel):
+    useAi: bool = True
+    llm: AiConnection | None = None
 
 
 class ApplyProposalRequest(BaseModel):
@@ -16,8 +22,13 @@ class ApplyProposalRequest(BaseModel):
 
 
 @router.post("/api/runs/{run_id}/diagnose")
-def diagnose_failed_run(run_id: str, auth: AuthContext = require_project("qa", token_scope="write")):
-    items = diagnose_run(run_id, auth.project_id, user_id=auth.user_id)
+def diagnose_failed_run(
+    run_id: str,
+    body: DiagnoseRequest | None = Body(default=None),
+    auth: AuthContext = require_project("qa", token_scope="write"),
+):
+    req = body or DiagnoseRequest()
+    items = diagnose_run(run_id, auth.project_id, user_id=auth.user_id, use_ai=req.useAi, llm=req.llm)
     return {"runId": run_id, "items": items}
 
 

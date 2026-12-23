@@ -6,7 +6,7 @@ import { api, jsonBody } from './lib/api'
 import { canRunInEnvironment } from './lib/environment'
 import { formatDate } from './lib/formatDate'
 import { isRunPending } from './lib/reports'
-import type { PlanTriggerRecord, RunSummary, TestCase, TestEnvironment, TestFlow, TestPlan, TestSuite } from './types'
+import type { DataRecipe, PlanTriggerRecord, RunSummary, TestCase, TestEnvironment, TestFlow, TestPlan, TestSuite } from './types'
 
 type PlanDraft = {
   id?: string
@@ -25,6 +25,8 @@ type PlanDraft = {
   notifyWebhookUrl: string
   clearWebhook: boolean
   hasWebhook: boolean
+  setupRecipeId: string
+  teardownRecipeId: string
 }
 
 const CRON_PRESETS = [
@@ -83,6 +85,8 @@ function emptyDraft(environments: TestEnvironment[], suites: TestSuite[], cases:
     notifyWebhookUrl: '',
     clearWebhook: false,
     hasWebhook: false,
+    setupRecipeId: '',
+    teardownRecipeId: '',
   }
 }
 
@@ -104,6 +108,8 @@ function draftFromPlan(plan: TestPlan): PlanDraft {
     notifyWebhookUrl: '',
     clearWebhook: false,
     hasWebhook: plan.hasWebhook,
+    setupRecipeId: plan.setupRecipeId || '',
+    teardownRecipeId: plan.teardownRecipeId || '',
   }
 }
 
@@ -222,6 +228,7 @@ export function PlansPage({
 }) {
   const { notify } = useContext(Platform)
   const [plans, setPlans] = useState<TestPlan[]>([])
+  const [recipes, setRecipes] = useState<DataRecipe[]>([])
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState('全部')
   const [query, setQuery] = useState('')
@@ -267,6 +274,7 @@ export function PlansPage({
 
   useEffect(() => {
     void loadPlans()
+    void api<{ items: DataRecipe[] }>('/recipes').then(({ items }) => setRecipes(items)).catch(() => setRecipes([]))
   }, [loadPlans, projectId])
 
   useEffect(() => {
@@ -305,6 +313,8 @@ export function PlansPage({
         notifyOn: editing.notifyOn,
         notifyWebhookUrl: editing.notifyWebhookUrl.trim() || undefined,
         clearWebhook: editing.clearWebhook,
+        setupRecipeId: editing.setupRecipeId || null,
+        teardownRecipeId: editing.teardownRecipeId || null,
       }
       const saved = editing.id
         ? await api<TestPlan>(`/plans/${editing.id}`, { ...jsonBody(payload), method: 'PUT' })
@@ -352,6 +362,8 @@ export function PlansPage({
           passRateThreshold: plan.passRateThreshold,
           notifyChannel: plan.notifyChannel,
           notifyOn: plan.notifyOn,
+          setupRecipeId: plan.setupRecipeId || null,
+          teardownRecipeId: plan.teardownRecipeId || null,
         }),
         method: 'PUT',
       })
@@ -807,6 +819,33 @@ export function PlansPage({
                 >
                   <option value="skip">上次未完成时跳过本次触发</option>
                   <option value="queue">允许排队依次执行</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="row" style={{ gap: 12 }}>
+              <label className="form-field" style={{ flex: 1 }}>
+                前置造数配方 (Setup，可选)
+                <select
+                  value={editing.setupRecipeId}
+                  onChange={(e) => setEditing({ ...editing, setupRecipeId: e.target.value })}
+                >
+                  <option value="">不启用前置造数</option>
+                  {recipes.filter((r) => r.kind === 'setup').map((r) => (
+                    <option key={r.id} value={r.id}>{r.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="form-field" style={{ flex: 1 }}>
+                后置清理钩子 (Teardown，可选)
+                <select
+                  value={editing.teardownRecipeId}
+                  onChange={(e) => setEditing({ ...editing, teardownRecipeId: e.target.value })}
+                >
+                  <option value="">不启用后置清理</option>
+                  {recipes.filter((r) => r.kind === 'teardown').map((r) => (
+                    <option key={r.id} value={r.id}>{r.name}</option>
+                  ))}
                 </select>
               </label>
             </div>

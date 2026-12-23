@@ -14,6 +14,7 @@ from ..runtime import rt
 from ..security import AuthContext, require_project
 from ..environment_login import TOKEN_VARIABLE
 from ..services.allure import allure_report_dir, maybe_backfill_allure
+from ..services.analytics import compute_project_trends
 from ..services.execution import (
     RunPreparationError,
     attach_run_definitions,
@@ -27,6 +28,7 @@ from ..services.queue import cancel_queued_run, enqueue_job, queue_status, worke
 from ..services.secrets import save_environment_secrets
 from .cases import case_wire
 from .flows import suite_case_ids
+from .recipes import resolve_run_recipes
 
 router = APIRouter()
 
@@ -40,6 +42,17 @@ class RunRequest(BaseModel):
     auth: dict[str, Any] = Field(default_factory=dict)
     secretVariables: dict[str, str] = Field(default_factory=dict)
     settings: dict[str, Any] = Field(default_factory=dict)
+    setupRecipeId: str | None = None
+    teardownRecipeId: str | None = None
+
+
+@router.get("/api/analytics/trends")
+def get_analytics_trends(
+    days: int = 14,
+    environmentName: str | None = None,
+    auth: AuthContext = require_project("viewer", token_scope="read"),
+):
+    return compute_project_trends(auth.project_id, days=days, environment_name=environmentName or None)
 
 
 @router.get("/api/runs")
@@ -141,12 +154,19 @@ def create_run(body: RunRequest, background_tasks: BackgroundTasks, auth_ctx: Au
             raise HTTPException(400, "请先设置目标环境的 Base URL")
         case_ids = list(dict.fromkeys(body.caseIds))
         kind = "cases"
+        setup_recipe_id = body.setupRecipeId
+        teardown_recipe_id = body.teardownRecipeId
         if body.suiteId:
-            suite = connection.execute("SELECT name FROM suites WHERE id=? AND project_id=?", (body.suiteId, pid)).fetchone()
+            suite = connection.execute(
+                "SELECT name, setup_recipe_id, teardown_recipe_id FROM suites WHERE id=? AND project_id=?",
+                (body.suiteId, pid),
+            ).fetchone()
             if not suite:
                 raise HTTPException(404, "测试套件不存在")
             case_ids = suite_case_ids(connection, body.suiteId)
             name, kind = suite["name"], "suite"
+            setup_recipe_id = setup_recipe_id or suite["setup_recipe_id"]
+            teardown_recipe_id = teardown_recipe_id or suite["teardown_recipe_id"]
         elif body.flowId:
             flow = connection.execute("SELECT case_id FROM flows WHERE id=? AND project_id=?", (body.flowId, pid)).fetchone()
             if not flow:
@@ -183,10 +203,15 @@ def create_run(body: RunRequest, background_tasks: BackgroundTasks, auth_ctx: Au
             )
         except RunPreparationError as error:
             raise HTTPException(error.status_code, error.detail) from None
+        setup_steps, teardown_steps = resolve_run_recipes(connection, pid, setup_recipe_id, teardown_recipe_id)
     try:
         env_payload, token = finalize_run_environment(prepared)
     except RunPreparationError as error:
         raise HTTPException(error.status_code, error.detail) from None
+    if setup_steps:
+        env_payload["setup_steps"] = setup_steps
+    if teardown_steps:
+        env_payload["teardown_steps"] = teardown_steps
     login = prepared.needs_login
     with rt.db() as connection:
         connection.execute("BEGIN IMMEDIATE")

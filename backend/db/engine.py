@@ -340,6 +340,12 @@ def ensure_schema(engine: Engine) -> None:
         },
         "suites": {
             "project_id": "TEXT NOT NULL DEFAULT 'default'",
+            "setup_recipe_id": "TEXT",
+            "teardown_recipe_id": "TEXT",
+        },
+        "test_plans": {
+            "setup_recipe_id": "TEXT",
+            "teardown_recipe_id": "TEXT",
         },
         "agent_tasks": {
             "project_id": "TEXT NOT NULL DEFAULT 'default'",

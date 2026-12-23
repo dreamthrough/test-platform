@@ -8,8 +8,10 @@ from typing import Any
 
 from fastapi import BackgroundTasks, HTTPException
 
+from ..ai_connection import AiConnection
 from ..pytest_harness.assertions import validate_assertions_payload
 from ..routers.cases import case_wire
+from ..routers.providers import resolve_ai_connection
 from ..runtime import rt
 from .execution import (
     RunPreparationError,
@@ -18,7 +20,7 @@ from .execution import (
     prepare_run_environment,
     run_wire,
 )
-from .openapi import decode_endpoint, sample_value
+from .openapi import decode_endpoint, sample_value, sanitize
 from .queue import enqueue_job, worker_mode
 from .secrets import save_environment_secrets
 from ..environment_login import TOKEN_VARIABLE
@@ -133,6 +135,121 @@ def _diagnose_single_failure(
     }
 
 
+def _extract_json_object(text: str) -> dict[str, Any] | None:
+    cleaned = (text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("\n", 1)[-1]
+        if cleaned.endswith("```"):
+            cleaned = cleaned[:-3].strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        parsed = json.loads(cleaned[start : end + 1])
+        return parsed if isinstance(parsed, dict) else None
+    except ValueError:
+        return None
+
+
+def _sanitize_ai_patch(raw_patch: Any) -> dict[str, Any]:
+    if not isinstance(raw_patch, dict):
+        return {}
+    safe: dict[str, Any] = {}
+    for key, value in raw_patch.items():
+        if key not in SAFE_PATCH_FIELDS:
+            continue
+        if key == "expectedStatus":
+            try:
+                code = int(value)
+                if 100 <= code <= 599:
+                    safe[key] = code
+            except (TypeError, ValueError):
+                continue
+        elif key == "assertions":
+            try:
+                safe[key] = validate_assertions_payload(value)
+            except ValueError:
+                continue
+        elif key in {"query", "pathValues", "headers"}:
+            if isinstance(value, dict):
+                safe[key] = value
+        elif key == "path":
+            if isinstance(value, str) and value.strip().startswith("/"):
+                safe[key] = value.strip()
+        elif key == "body":
+            safe[key] = value
+    return safe
+
+
+def _refine_with_ai(
+    ai_conn: AiConnection,
+    result: dict[str, Any],
+    case: dict[str, Any],
+    endpoint: dict[str, Any] | None,
+    baseline: dict[str, Any],
+) -> dict[str, Any]:
+    """Use configured LLM to refine root-cause analysis and safe patch under strict guardrails."""
+    actual_status = result.get("actualStatus")
+    if actual_status is None or (isinstance(actual_status, int) and actual_status >= 500):
+        # Hard guardrail: never ask AI to patch away a 5xx crash or network failure.
+        return baseline
+
+    prompt_payload = sanitize({
+        "instruction": (
+            "你是资深接口测试自动化专家。请根据失败执行证据、测试用例定义和最新 OpenAPI 契约判断根因，"
+            "仅输出一个 JSON 对象，包含字段：classification ('stale_case'|'service_bug'|'env_issue')、"
+            "confidence ('high'|'medium'|'low')、summary (一句话中文结论)、reasoning (中文根因说明)、"
+            "patch (仅当 classification='stale_case' 时可包含 path/query/pathValues/headers/body/expectedStatus/assertions 子集，否则必须为 {})。"
+            "严禁通过修改用例掩盖接口业务缺陷。"
+        ),
+        "failure": {
+            "actualStatus": result.get("actualStatus"),
+            "expectedStatus": result.get("expectedStatus"),
+            "actualBusinessCode": result.get("actualBusinessCode"),
+            "expectedBusinessCodes": result.get("expectedBusinessCodes"),
+            "message": result.get("message"),
+            "responseMessage": result.get("responseMessage"),
+            "missingFields": result.get("missingFields"),
+            "fieldErrors": result.get("fieldErrors"),
+            "assertionResults": result.get("assertionResults"),
+            "responsePreview": result.get("responsePreview"),
+        },
+        "case": _case_snapshot(case),
+        "endpointContract": {
+            "method": endpoint.get("method"),
+            "path": endpoint.get("path"),
+            "params": endpoint.get("params"),
+            "body": endpoint.get("body"),
+            "responses": list((endpoint.get("responses") or {}).keys()),
+        } if endpoint else None,
+        "baselineRuleDiagnosis": baseline,
+    })
+    try:
+        raw_reply = rt.complete(ai_conn, json.dumps(prompt_payload, ensure_ascii=False))
+        parsed = _extract_json_object(raw_reply)
+        if not parsed:
+            return baseline
+        classification = str(parsed.get("classification") or baseline["classification"])
+        if classification not in {"stale_case", "service_bug", "env_issue"}:
+            classification = baseline["classification"]
+        confidence = str(parsed.get("confidence") or baseline["confidence"])
+        if confidence not in {"high", "medium", "low"}:
+            confidence = baseline["confidence"]
+        summary = str(parsed.get("summary") or "").strip()[:240] or baseline["summary"]
+        reasoning = str(parsed.get("reasoning") or "").strip()[:1200] or baseline["reasoning"]
+        patch = _sanitize_ai_patch(parsed.get("patch")) if classification == "stale_case" else {}
+        return {
+            "classification": classification,
+            "confidence": confidence,
+            "summary": summary,
+            "reasoning": f"[AI 增强诊断] {reasoning}",
+            "patch": patch,
+        }
+    except Exception:
+        return baseline
+
+
 def proposal_wire(row) -> dict[str, Any]:
     return {
         "id": row["id"],
@@ -155,8 +272,17 @@ def proposal_wire(row) -> dict[str, Any]:
     }
 
 
-def diagnose_run(run_id: str, project_id: str, *, user_id: str | None = None) -> list[dict[str, Any]]:
+def diagnose_run(
+    run_id: str,
+    project_id: str,
+    *,
+    user_id: str | None = None,
+    use_ai: bool = True,
+    llm: AiConnection | None = None,
+) -> list[dict[str, Any]]:
     """Analyze failed cases in a completed run and persist structured healing proposals."""
+    targets: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]] = []
+    ai_conn: AiConnection | None = None
     with rt.db() as connection:
         run_row = connection.execute(
             "SELECT * FROM runs WHERE id=? AND project_id=?",
@@ -178,8 +304,12 @@ def diagnose_run(run_id: str, project_id: str, *, user_id: str | None = None) ->
         if not failed_results:
             return []
 
-        proposals: list[dict[str, Any]] = []
-        now_str = rt.now()
+        if use_ai:
+            try:
+                ai_conn = resolve_ai_connection(connection, project_id, llm)
+            except HTTPException:
+                ai_conn = None
+
         for result in failed_results[:20]:
             case_id = str(result["id"])
             case_row = connection.execute(
@@ -190,7 +320,6 @@ def diagnose_run(run_id: str, project_id: str, *, user_id: str | None = None) ->
                 continue
             case = case_wire(case_row)
             if case["method"] == "FLOW":
-                # Keep flow diagnosis safe (report-only for now)
                 endpoint = None
             else:
                 ep_row = None
@@ -205,13 +334,24 @@ def diagnose_run(run_id: str, project_id: str, *, user_id: str | None = None) ->
                         (project_id, case["method"], case["path"].partition("?")[0]),
                     ).fetchone()
                 endpoint = decode_endpoint(ep_row) if ep_row else None
+            targets.append((result, case, endpoint))
 
-            diagnosis = _diagnose_single_failure(result, case, endpoint)
+    computed: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for result, case, endpoint in targets:
+        diagnosis = _diagnose_single_failure(result, case, endpoint)
+        if ai_conn is not None and case["method"] != "FLOW":
+            diagnosis = _refine_with_ai(ai_conn, result, case, endpoint, diagnosis)
+        computed.append((case, diagnosis))
+
+    proposals: list[dict[str, Any]] = []
+    now_str = rt.now()
+    with rt.db() as connection:
+        for case, diagnosis in computed:
+            case_id = case["id"]
             before = _case_snapshot(case)
             patch = {k: v for k, v in (diagnosis.get("patch") or {}).items() if k in SAFE_PATCH_FIELDS}
             after = _apply_patch_preview(before, patch)
 
-            # Reuse existing pending proposal for same (run_id, case_id) if already generated
             existing = connection.execute(
                 "SELECT id FROM healing_proposals WHERE run_id=? AND case_id=? AND project_id=? AND status='pending'",
                 (run_id, case_id, project_id),

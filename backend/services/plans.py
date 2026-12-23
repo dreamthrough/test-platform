@@ -21,6 +21,7 @@ from .queue import enqueue_job, worker_mode
 from .secrets import save_environment_secrets
 from ..routers.cases import case_wire
 from ..routers.flows import suite_case_ids
+from ..routers.recipes import resolve_run_recipes
 
 
 def evaluate_quality_gate(run_row, threshold: int = 100) -> dict[str, Any]:
@@ -82,6 +83,8 @@ def plan_wire(
         "notifyChannel": row["notify_channel"] or "none",
         "notifyOn": row["notify_on"] or "failure",
         "hasWebhook": bool(row["notify_webhook_ciphertext"]),
+        "setupRecipeId": row["setup_recipe_id"] if "setup_recipe_id" in row.keys() else None,
+        "teardownRecipeId": row["teardown_recipe_id"] if "teardown_recipe_id" in row.keys() else None,
         "lastTriggeredAt": row["last_triggered_at"],
         "nextRunAt": next_run_at,
         "lastRun": last_run,
@@ -352,6 +355,13 @@ def dispatch_plan_run(
                 return {"deduplicated": False, "status": "error", "runId": None, "trigger": err_trigger, "run": None}
             raise HTTPException(error.status_code, error.detail) from None
 
+        setup_steps, teardown_steps = resolve_run_recipes(
+            connection,
+            project_id,
+            plan["setup_recipe_id"] if "setup_recipe_id" in plan.keys() else None,
+            plan["teardown_recipe_id"] if "teardown_recipe_id" in plan.keys() else None,
+        )
+
     try:
         env_payload, token = finalize_run_environment(prepared)
     except RunPreparationError as error:
@@ -364,6 +374,10 @@ def dispatch_plan_run(
                 )
             return {"deduplicated": False, "status": "error", "runId": None, "trigger": err_trigger, "run": None}
         raise HTTPException(error.status_code, error.detail) from None
+    if setup_steps:
+        env_payload["setup_steps"] = setup_steps
+    if teardown_steps:
+        env_payload["teardown_steps"] = teardown_steps
 
     run_id = uuid.uuid4().hex[:12]
     trigger_id = uuid.uuid4().hex[:12]

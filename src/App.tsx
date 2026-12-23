@@ -3,12 +3,13 @@ import { AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { Platform, Frame, Sidebar } from './reference/Layout'
 import { navPages } from './reference/pages'
 import { OverviewPage, CoveragePage, DependenciesPage, SpecPage } from './reference/Insights'
-import { ReportsPage, ReportDetail, DatasetsPage } from './reference/Execution'
+import { ReportsPage, ReportDetail } from './reference/Execution'
 import { AiConnectionPage } from './AiConnectionPage'
 import { AgentWorkbench } from './AgentWorkbench'
 import { AuthGate } from './AuthGate'
 import { CaseEditor, CasesPage } from './CasesPage'
 import { WorkbenchHeader } from './CaseWorkbench'
+import { DatasetsPage } from './DatasetsPage'
 import { EnvironmentPage } from './EnvironmentPage'
 import { FlowEditor, FlowsPage } from './FlowsPage'
 import { InterfacesPage, type SpecSummary } from './InterfacesPage'
@@ -427,7 +428,7 @@ export default function App() {
           {page === 'cases' && <CasesPage key={workspaceLocation.endpoint || highlighted} endpoint={workspaceLocation.endpoint} cases={cases} drafts={caseDrafts} environments={environments} activeEnvironment={activeEnvironment} highlighted={highlighted} onToggle={toggleCase} onGenerate={() => setModal('generate')} onEdit={editCase} onDelete={deleteCases} onRun={runTests} onRefresh={reload} onOpenRun={(id) => setSelectedRun(runs.find((run) => run.id === id) ?? { id })} busy={busy} />}
           {page === 'flows' && <FlowsPage flows={flows} environments={environments} environment={activeEnvironment} busy={busy} onCreate={() => openFlow()} onEdit={openFlow} onRun={(flow) => void runTests(undefined, { flowId: flow.id })} />}
           {page === 'suites' && <SuitesPage suites={suites} cases={cases} environment={activeEnvironment} busy={busy} onCreate={() => openSuite()} onEdit={openSuite} onRun={(suite) => void runTests(undefined, { suiteId: suite.id })} onRemove={(suite) => void deleteSuite(suite)} />}
-          {page === 'datasets' && <DatasetsPage datasets={datasets} onImport={() => setModal('dataset')} />}
+          {page === 'datasets' && <DatasetsPage projectId={activeProjectId} datasets={datasets} environments={environments} onImport={() => setModal('dataset')} />}
           {page === 'environment' && <EnvironmentPage environments={environments} onChange={(items, message) => { setEnvironments(items); notify(message) }} />}
           {page === 'plans' && <PlansPage projectId={activeProjectId} cases={cases} suites={suites} flows={flows} environments={environments} runs={runs} onDataChanged={reload} onOpenRun={(id) => setSelectedRun(runs.find((run) => run.id === id) ?? { id })} />}
           {page === 'reports' && <ReportsPage />}

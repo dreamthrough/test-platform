@@ -392,6 +392,8 @@ export type TestPlan = {
   notifyChannel: 'none' | 'feishu' | 'wecom' | 'dingtalk' | 'webhook'
   notifyOn: 'failure' | 'always'
   hasWebhook: boolean
+  setupRecipeId?: string | null
+  teardownRecipeId?: string | null
   lastTriggeredAt?: string | null
   nextRunAt?: string | null
   lastRun?: PlanLastRun | null
@@ -465,4 +467,62 @@ export type HealingProposal = {
   verificationRunId?: string | null
   createdAt: string
   updatedAt: string
+}
+
+export type DataRecipe = {
+  id: string
+  projectId: string
+  name: string
+  description: string
+  kind: 'setup' | 'teardown'
+  environmentId?: string | null
+  steps: FlowStep[]
+  stepCount: number
+  enabled: boolean
+  createdBy?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export type AnalyticsTrends = {
+  days: number
+  environmentName: string
+  summary: {
+    totalRuns: number
+    totalCasesExecuted: number
+    passCount: number
+    failCount: number
+    avgPassRate: number | null
+    flakyCaseCount: number
+    p50LatencyMs: number | null
+    p95LatencyMs: number | null
+  }
+  daily: Array<{
+    date: string
+    runCount: number
+    caseTotal: number
+    passCount: number
+    failCount: number
+    passRate: number | null
+  }>
+  slowestEndpoints: Array<{
+    method: string
+    path: string
+    sampleCount: number
+    avgMs: number
+    p50Ms: number | null
+    p95Ms: number | null
+    maxMs: number
+  }>
+  topFailingCases: Array<{
+    caseId: string
+    name: string
+    method: string
+    path: string
+    passCount: number
+    failCount: number
+    total: number
+    flaky: boolean
+    failRate: number
+  }>
 }

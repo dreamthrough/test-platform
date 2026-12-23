@@ -3,7 +3,7 @@ import { Empty, Frame, Icon, Method, Platform, Primary, RunDonut, Select, Tag, p
 import { Bar, Stat, Table } from './Table'
 import { Modal } from '../WorkbenchUI'
 import { api } from '../lib/api'
-import type { Endpoint, RunSummary, TestEnvironment, TestFlow } from '../types'
+import type { AnalyticsTrends, Endpoint, RunSummary, TestEnvironment, TestFlow } from '../types'
 
 const day = (ms:number) => new Date(ms + 8*3600000).toISOString().slice(0,10)
 function average(rows:RunSummary[]) {
@@ -16,6 +16,12 @@ export function OverviewPage({overview,environments,onImport,onGenerate}: {overv
   const [open,setOpen] = useState(true)
   const [range,setRange] = useState(7)
   const [env,setEnv] = useState('')
+  const [trends,setTrends] = useState<AnalyticsTrends | null>(null)
+  useEffect(() => {
+    const q = new URLSearchParams({ days: String(range) })
+    if (env) q.set('environmentName', env)
+    void api<AnalyticsTrends>('/analytics/trends?' + q.toString()).then(setTrends).catch(() => setTrends(null))
+  }, [range, env, runs.length])
   const dates = Array.from({length:range},(_,i)=>day(Date.now() - (range-1-i)*86400000))
   const rows = runs.filter(r=>(!env || env===r.environmentName) && dates.includes(day(Date.parse(r.startedAt))))
   const multi = cases.filter(c=>c.method==='FLOW' || c.steps?.length).length
@@ -141,6 +147,61 @@ export function OverviewPage({overview,environments,onImport,onGenerate}: {overv
         return <div className="env-row" key={e.id}><span className="env">{e.name}</span><span className="bar bar--ok"><i style={{width:rate==='—'?0:rate}}/></span><span className="val ok">{rate}</span><span className="val">{average(records)}</span></div>
       })}</div>
     </section>
+    {trends && (
+      <div className="charts" style={{marginTop:16}}>
+        <section className="card chart-card">
+          <div className="chart-card__head">
+            <div>
+              <h2 className="chart-card__title">接口响应耗时 Top（P50 / P95）</h2>
+              <p className="chart-card__sub">
+                全局 P50：{trends.summary.p50LatencyMs != null ? `${trends.summary.p50LatencyMs} ms` : '—'} ·
+                全局 P95：{trends.summary.p95LatencyMs != null ? `${trends.summary.p95LatencyMs} ms` : '—'}
+              </p>
+            </div>
+            <span className="chart-card__unit">近 {range} 天</span>
+          </div>
+          {trends.slowestEndpoints.length ? (
+            <ul className="list" style={{marginTop:8}}>
+              {trends.slowestEndpoints.slice(0, 6).map((ep) => (
+                <li key={`${ep.method}:${ep.path}`}>
+                  <span className="t">
+                    <Method method={ep.method} /> <code className="mono">{ep.path}</code>
+                    <span>采样 {ep.sampleCount} 次 · 平均 {ep.avgMs}ms · P50 {ep.p50Ms ?? '—'}ms</span>
+                  </span>
+                  <Tag value={`P95 ${ep.p95Ms ?? ep.maxMs}ms`} />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <Empty>近 {range} 天暂无带耗时的接口执行数据</Empty>
+          )}
+        </section>
+        <section className="card chart-card">
+          <div className="chart-card__head">
+            <div>
+              <h2 className="chart-card__title">高频失败与不稳定用例（Flaky）</h2>
+              <p className="chart-card__sub">检测到 {trends.summary.flakyCaseCount} 条时好时坏（Flaky）用例</p>
+            </div>
+            <a className="btn--link small" href="#/cases">用例库</a>
+          </div>
+          {trends.topFailingCases.length ? (
+            <ul className="list" style={{marginTop:8}}>
+              {trends.topFailingCases.slice(0, 6).map((item) => (
+                <li key={item.caseId || item.name}>
+                  <span className="t">
+                    <strong>{item.name}</strong>
+                    <span>{item.method} {item.path} · 失败 {item.failCount}/{item.total} ({item.failRate}%)</span>
+                  </span>
+                  <Tag value={item.flaky ? '不稳定' : '持续失败'} />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <Empty>近 {range} 天无失败用例，整体稳定性良好</Empty>
+          )}
+        </section>
+      </div>
+    )}
   </Frame>
 }
 
