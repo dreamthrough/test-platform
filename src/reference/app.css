@@ -21,6 +21,16 @@ button { font-family: inherit; }
 h1, h2, h3, h4, p { margin: 0; }
 svg.icon { width: 18px; height: 18px; flex: none; }
 
+::selection {
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+input, textarea { caret-color: var(--primary); }
+
+.main::-webkit-scrollbar { width: 8px; height: 8px; }
+.main::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: var(--r-pill); border: 2px solid transparent; background-clip: content-box; }
+.main::-webkit-scrollbar-thumb:hover { background: var(--muted-2); border: 2px solid transparent; background-clip: content-box; }
+
 :focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;

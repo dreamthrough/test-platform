@@ -132,7 +132,16 @@ export function Pills({labels=states, values, value, set}: {labels?:string[];val
   return <div className="pills" role="group" aria-label="按状态筛选">{labels.map((label,i) => <button key={label} className={'pill' + (value === label ? ' is-active' : '')} aria-pressed={value === label} onClick={() => set(label)}>{label} <span className="pill__n">{i ? values.filter(v => v === label).length : values.length}</span></button>)}</div>
 }
 export function Tag({value}: {value: string}) {
-  const style = ['通过','已验证','已配置','正常'].includes(value) ? 'ok' : ['失败','错误'].includes(value) ? 'fail' : ['待验证','待配置'].includes(value) ? 'warn' : ['已停用','取消','未执行'].includes(value) ? 'off' : 'info'
+  const okExact = ['通过','已验证','已配置','正常','已启用','已激活','就绪','定时中','新增','已复测通过']
+  const failExact = ['失败','错误','异常','移除','破坏性','破坏性变更','持续失败','需核对']
+  const warnExact = ['待验证','待配置','变更','不稳定','跳过','造数配方']
+  const offExact = ['已停用','取消','未执行','已暂停','已忽略']
+  const style =
+    okExact.includes(value) || value.startsWith('通过 ') ? 'ok'
+    : failExact.includes(value) || value.startsWith('未过门禁') ? 'fail'
+    : warnExact.includes(value) ? 'warn'
+    : offExact.includes(value) ? 'off'
+    : 'info'
   return <span className={'tag tag--' + style}>{value}</span>
 }
 export function Method({method}: {method: string}) { return <span className={'method method--' + method.toLowerCase()}>{method}</span> }

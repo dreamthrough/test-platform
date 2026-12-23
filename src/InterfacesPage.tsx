@@ -205,33 +205,37 @@ function SpecDiffModal({ onClose, onRunImpacted, busy }: { onClose: () => void; 
                     <div className="card__title">{detail.title} · 变更明细</div>
                     <span className="small muted">{detail.sourceLabel}</span>
                   </div>
-                  <div className="card__body stack-2">
+                  <div className="card__body diff-list">
                     {detail.diff.removed.map((ep) => (
-                      <div key={`rm-${ep.method}-${ep.path}`} className="row" style={{ gap: 8 }}>
-                        <Tag value="移除" />
-                        <MethodPill method={ep.method} />
-                        <code>{ep.path}</code>
-                        <span className="small muted">{ep.summary}</span>
+                      <div key={`rm-${ep.method}-${ep.path}`} className="diff-entry diff-entry--removed">
+                        <div className="diff-entry__head">
+                          <Tag value="移除" />
+                          <MethodPill method={ep.method} />
+                          <code className="diff-entry__path">{ep.path}</code>
+                          <span className="small muted">{ep.summary}</span>
+                        </div>
                       </div>
                     ))}
                     {detail.diff.changed.map((ep) => (
-                      <div key={`ch-${ep.method}-${ep.path}`} className="stack-1" style={{ borderBottom: '1px solid var(--border, #eee)', paddingBottom: 8 }}>
-                        <div className="row" style={{ gap: 8 }}>
+                      <div key={`ch-${ep.method}-${ep.path}`} className={'diff-entry' + (ep.breaking ? ' diff-entry--breaking' : '')}>
+                        <div className="diff-entry__head">
                           <Tag value={ep.breaking ? '破坏性变更' : '变更'} />
                           <MethodPill method={ep.method} />
-                          <code>{ep.path}</code>
+                          <code className="diff-entry__path">{ep.path}</code>
                         </div>
-                        <ul className="small muted" style={{ margin: '4px 0 0 20px' }}>
+                        <ul className="diff-entry__changes">
                           {ep.changes.map((line, i) => <li key={i}>{line}</li>)}
                         </ul>
                       </div>
                     ))}
                     {detail.diff.added.map((ep) => (
-                      <div key={`add-${ep.method}-${ep.path}`} className="row" style={{ gap: 8 }}>
-                        <Tag value="新增" />
-                        <MethodPill method={ep.method} />
-                        <code>{ep.path}</code>
-                        <span className="small muted">{ep.summary}</span>
+                      <div key={`add-${ep.method}-${ep.path}`} className="diff-entry diff-entry--added">
+                        <div className="diff-entry__head">
+                          <Tag value="新增" />
+                          <MethodPill method={ep.method} />
+                          <code className="diff-entry__path">{ep.path}</code>
+                          <span className="small muted">{ep.summary}</span>
+                        </div>
                       </div>
                     ))}
                   </div>

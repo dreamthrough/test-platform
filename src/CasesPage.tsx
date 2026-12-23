@@ -347,13 +347,13 @@ function CaseAssertionsEditor({ assertions, onChange }: { assertions: CaseAssert
     }
   }
   return (
-    <div className="form-field" style={{ marginTop: 12 }}>
-      <div className="row row--between" style={{ marginBottom: 6 }}>
-        <span><strong>自定义断言规则</strong>（JSONPath / 响应头 / 延迟 / JSON Schema · {assertions.length} 条）</span>
+    <div className="assertion-editor">
+      <div className="assertion-editor__head">
+        <span className="assertion-editor__title">自定义断言规则（{assertions.length} 条）</span>
         <button type="button" className="btn btn--sm" onClick={addAssertion}><Plus size={13} />添加断言</button>
       </div>
       {assertions.length ? (
-        <div className="stack-2">
+        <div className="assertion-list">
           {assertions.map((rule, index) => {
             const ops = ASSERTION_OPERATORS[rule.type] || ASSERTION_OPERATORS.jsonpath
             const needsExpected = !['exists', 'not_exists'].includes(rule.operator)
@@ -361,12 +361,12 @@ function CaseAssertionsEditor({ assertions, onChange }: { assertions: CaseAssert
               ? JSON.stringify(rule.expected)
               : rule.expected == null ? '' : String(rule.expected)
             return (
-              <div key={index} className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <div key={index} className="assertion-row">
                 <select
                   aria-label="断言类型"
+                  className="assertion-row__type"
                   value={rule.type}
                   onChange={(e) => switchType(index, e.target.value as CaseAssertionType)}
-                  style={{ width: 120 }}
                 >
                   <option value="jsonpath">JSONPath</option>
                   <option value="header">响应头</option>
@@ -376,8 +376,7 @@ function CaseAssertionsEditor({ assertions, onChange }: { assertions: CaseAssert
                 {rule.type !== 'latency_ms' && (
                   <input
                     aria-label="断言目标"
-                    className="mono"
-                    style={{ flex: 1, minWidth: 130 }}
+                    className="assertion-row__target"
                     value={rule.target}
                     placeholder={rule.type === 'header' ? 'Content-Type' : '$.data.id'}
                     onChange={(e) => updateAt(index, { target: e.target.value })}
@@ -385,17 +384,16 @@ function CaseAssertionsEditor({ assertions, onChange }: { assertions: CaseAssert
                 )}
                 <select
                   aria-label="断言运算符"
+                  className="assertion-row__op"
                   value={rule.operator}
                   onChange={(e) => updateAt(index, { operator: e.target.value })}
-                  style={{ width: 130 }}
                 >
                   {ops.map(([val, label]) => <option key={val} value={val}>{label}</option>)}
                 </select>
                 {needsExpected && (
                   <input
                     aria-label="预期值"
-                    className="mono"
-                    style={{ flex: 1, minWidth: 130 }}
+                    className="assertion-row__expected"
                     value={expectedText}
                     placeholder={rule.type === 'latency_ms' ? '1500' : rule.type === 'schema' ? '{"type":"object","required":["id"]}' : '预期值'}
                     onChange={(e) => updateAt(index, { expected: parseAssertionExpected(rule.type, e.target.value) })}
@@ -414,7 +412,7 @@ function CaseAssertionsEditor({ assertions, onChange }: { assertions: CaseAssert
           })}
         </div>
       ) : (
-        <span className="small muted">默认校验 HTTP 状态码与接口文档声明的业务码；可按需添加字段、响应头、耗时或 Schema 断言。</span>
+        <p className="assertion-editor__hint">默认校验 HTTP 状态码与接口文档声明的业务码；可按需添加字段、响应头、耗时或 Schema 断言。</p>
       )}
     </div>
   )

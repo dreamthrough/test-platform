@@ -1,0 +1,384 @@
+/* =========================================================
+   M2-M4 平台组件统一精修样式（严格复用 tokens.css 设计变量）
+   ========================================================= */
+
+.form-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+}
+@media (max-width: 640px) {
+  .form-row-2 { grid-template-columns: 1fr; }
+}
+
+.action-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+}
+
+.cron-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cron-presets .btn {
+  border-radius: var(--r-pill);
+  font-size: var(--fs-xs);
+  height: 26px;
+  padding: 0 10px;
+}
+
+.checklist-box {
+  max-height: 176px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+}
+.checklist-box li {
+  padding: 0;
+  border-bottom: 1px solid var(--line-faint);
+}
+.checklist-box li:last-child { border-bottom: 0; }
+.checklist-box label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 8px 12px;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  cursor: pointer;
+  transition: background .15s var(--ease);
+}
+.checklist-box label:hover { background: var(--bg-hover); }
+.checklist-box input[type="checkbox"] {
+  accent-color: var(--primary);
+  margin: 0;
+}
+
+.code-snippet {
+  margin: 0;
+  padding: 12px 14px;
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre;
+  tab-size: 2;
+}
+.code-snippet--compact {
+  max-height: 210px;
+}
+.code-snippet--dark {
+  border-color: #1e293b;
+  background: #0f172a;
+  color: #e2e8f0;
+}
+.code-snippet::-webkit-scrollbar { width: 6px; height: 6px; }
+.code-snippet::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: var(--r-pill); }
+.code-snippet--dark::-webkit-scrollbar-thumb { background: #334155; }
+
+.plan-error-banner {
+  padding: 10px var(--sp-5);
+  border-bottom: 1px solid #f4c8c4;
+  background: var(--danger-weak);
+  color: var(--danger);
+  font-size: var(--fs-sm);
+}
+
+.ci-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.ci-tabs .grow { flex: 1; }
+
+/* ---------- M3.1 用例断言规则编辑器 ---------- */
+.assertion-editor {
+  margin-top: var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  display: grid;
+  gap: var(--sp-3);
+}
+.assertion-editor__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.assertion-editor__title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+.assertion-editor__hint {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  margin: 0;
+}
+.assertion-list {
+  display: grid;
+  gap: var(--sp-2);
+}
+.assertion-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.assertion-row select,
+.assertion-row input {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  font-size: var(--fs-sm);
+  color: var(--text);
+  transition: border-color .16s var(--ease), box-shadow .16s var(--ease);
+}
+.assertion-row select:focus,
+.assertion-row input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
+}
+.assertion-row__type { width: 116px; flex: none; }
+.assertion-row__op { width: 136px; flex: none; }
+.assertion-row__target { flex: 1 1 140px; min-width: 120px; font-family: var(--font-mono); }
+.assertion-row__expected { flex: 1 1 140px; min-width: 120px; font-family: var(--font-mono); }
+
+/* ---------- M3.2 OpenAPI Diff 弹窗 ---------- */
+.diff-list {
+  display: grid;
+  gap: 8px;
+}
+.diff-entry {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  display: grid;
+  gap: 6px;
+}
+.diff-entry--added { background: #f6fcf9; border-color: #cde8da; }
+.diff-entry--removed { background: #fef7f7; border-color: #f4c8c4; }
+.diff-entry--breaking { background: #fffaf3; border-color: #f2d5ad; }
+.diff-entry__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.diff-entry__path {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.diff-entry__changes {
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  display: grid;
+  gap: 3px;
+}
+
+/* ---------- M3.3 报告自愈面板与断言结果 ---------- */
+.healing-panel {
+  margin-bottom: var(--sp-3);
+  padding: var(--sp-4);
+  border: 1px solid #c7d2fe;
+  border-radius: var(--r-lg);
+  background: #f8faff;
+  display: grid;
+  gap: var(--sp-3);
+}
+.healing-panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.healing-panel__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--text);
+}
+.healing-panel__msg {
+  font-size: var(--fs-xs);
+  color: var(--primary);
+  font-weight: 500;
+}
+.healing-card {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  display: grid;
+  gap: 8px;
+}
+.healing-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.healing-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+}
+.healing-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+}
+.healing-chip--stale { background: var(--primary-weak); color: var(--primary); }
+.healing-chip--bug { background: var(--danger-weak); color: var(--danger); }
+.healing-chip--env { background: var(--warning-weak); color: var(--warning); }
+.healing-card__summary {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  font-weight: 500;
+}
+.healing-card__reasoning {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.assertion-results-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  display: grid;
+  gap: 6px;
+}
+.assertion-results-box__head {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.assertion-results-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 5px;
+}
+.assertion-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.assertion-result--pass svg { color: var(--success); flex: none; margin-top: 2px; }
+.assertion-result--fail svg { color: var(--danger); flex: none; margin-top: 2px; }
+.assertion-result--fail { color: var(--danger); }
+
+/* ---------- M4.3 概览页 P95 延迟与 Flaky 榜单 ---------- */
+.overview-insight-list {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.overview-insight-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line-faint);
+}
+.overview-insight-list li:last-child { border-bottom: 0; padding-bottom: 0; }
+.overview-insight-list__main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.overview-insight-list__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text);
+  min-width: 0;
+}
+.overview-insight-list__title code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.overview-insight-list__sub {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 团队 Token 权限选择芯片 ---------- */
+.scope-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: 6px;
+}
+.scope-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  cursor: pointer;
+  transition: border-color .16s var(--ease), background .16s var(--ease), color .16s var(--ease);
+}
+.scope-chip:hover { border-color: var(--primary); color: var(--text); }
+.scope-chip input { accent-color: var(--primary); margin: 0; }

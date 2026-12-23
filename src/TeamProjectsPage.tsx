@@ -408,9 +408,9 @@ export function TeamProjectsPage({
           </label>
           <div className="form-field">
             <span>权限范围</span>
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 6 }}>
+            <div className="scope-grid">
               {ALL_SCOPES.map((scope) => (
-                <label key={scope} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <label key={scope} className="scope-chip">
                   <input
                     type="checkbox"
                     checked={tokenScopes.includes(scope)}

@@ -7,7 +7,11 @@
 .page .empty-note {padding:32px 16px; color:var(--muted); font-size:var(--fs-sm);text-align:center}
 .shell:not([data-view=interfaces]) .page .stamp {font-size:12px;line-height:1.4;display:inline-block;color:var(--muted);font-variant-numeric: tabular-nums}
 .page .table .clickable {cursor:pointer}
-.page .table tr.is-selected td {background:var(--primary-weak)}
+.page .table tr.is-selected td,
+.page .table tr.is-active td {background:var(--primary-weak)}
+.page .list li.clickable {cursor:pointer;transition:background .15s var(--ease)}
+.page .list li.clickable:hover {background:var(--bg-hover)}
+.page .list li.is-active {background:var(--primary-weak)}
 .page .table td .sub {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .page .table .link-name {max-width:100%;background:none;border:none;padding:0;cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
 .page .table .link-name:hover {color:var(--primary)}

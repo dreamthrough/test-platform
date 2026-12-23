@@ -161,13 +161,18 @@ export function OverviewPage({overview,environments,onImport,onGenerate}: {overv
             <span className="chart-card__unit">近 {range} 天</span>
           </div>
           {trends.slowestEndpoints.length ? (
-            <ul className="list" style={{marginTop:8}}>
+            <ul className="overview-insight-list">
               {trends.slowestEndpoints.slice(0, 6).map((ep) => (
                 <li key={`${ep.method}:${ep.path}`}>
-                  <span className="t">
-                    <Method method={ep.method} /> <code className="mono">{ep.path}</code>
-                    <span>采样 {ep.sampleCount} 次 · 平均 {ep.avgMs}ms · P50 {ep.p50Ms ?? '—'}ms</span>
-                  </span>
+                  <div className="overview-insight-list__main">
+                    <div className="overview-insight-list__title">
+                      <Method method={ep.method} />
+                      <code title={ep.path}>{ep.path}</code>
+                    </div>
+                    <span className="overview-insight-list__sub">
+                      采样 {ep.sampleCount} 次 · 平均 {ep.avgMs}ms · P50 {ep.p50Ms ?? '—'}ms
+                    </span>
+                  </div>
                   <Tag value={`P95 ${ep.p95Ms ?? ep.maxMs}ms`} />
                 </li>
               ))}
@@ -185,13 +190,15 @@ export function OverviewPage({overview,environments,onImport,onGenerate}: {overv
             <a className="btn--link small" href="#/cases">用例库</a>
           </div>
           {trends.topFailingCases.length ? (
-            <ul className="list" style={{marginTop:8}}>
+            <ul className="overview-insight-list">
               {trends.topFailingCases.slice(0, 6).map((item) => (
                 <li key={item.caseId || item.name}>
-                  <span className="t">
-                    <strong>{item.name}</strong>
-                    <span>{item.method} {item.path} · 失败 {item.failCount}/{item.total} ({item.failRate}%)</span>
-                  </span>
+                  <div className="overview-insight-list__main">
+                    <div className="overview-insight-list__title">{item.name}</div>
+                    <span className="overview-insight-list__sub">
+                      {item.method} {item.path} · 失败 {item.failCount}/{item.total} ({item.failRate}%)
+                    </span>
+                  </div>
                   <Tag value={item.flaky ? '不稳定' : '持续失败'} />
                 </li>
               ))}

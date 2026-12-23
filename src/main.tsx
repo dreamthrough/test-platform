@@ -9,6 +9,7 @@ import './reference/tokens.css'
 import './reference/app.css'
 import './reference/pages.css'
 import './reference/platform.css'
+import './platform-polish.css'
 import './agent-dock.css'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

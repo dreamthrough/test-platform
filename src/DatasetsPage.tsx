@@ -261,10 +261,10 @@ export function DatasetsPage({
                       <dt>更新时间</dt>
                       <dd>{formatDate(current.recipe.updatedAt)}</dd>
                     </dl>
-                    <pre className="mono small" style={{ maxHeight: 200, overflow: 'auto', padding: 10, borderRadius: 8, background: 'var(--bg-muted, #f6f7f9)' }}>
+                    <pre className="code-snippet code-snippet--compact">
                       {JSON.stringify(current.recipe.steps, null, 2)}
                     </pre>
-                    <div className="row" style={{ gap: 8 }}>
+                    <div className="action-group">
                       <button className="btn btn--primary btn--sm" onClick={() => openEditRecipe(current.recipe)}>编辑配方</button>
                       <button className="btn btn--danger btn--sm" onClick={() => void deleteRecipe(current.recipe)}>
                         <Trash2 size={13} />删除
@@ -313,15 +313,15 @@ export function DatasetsPage({
               配方名称
               <input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} placeholder="例如：创建临时订单与账号" />
             </label>
-            <div className="row" style={{ gap: 12 }}>
-              <label className="form-field" style={{ flex: 1 }}>
+            <div className="form-row-2">
+              <label className="form-field">
                 钩子类型
                 <select value={editing.kind} onChange={(e) => setEditing({ ...editing, kind: e.target.value as 'setup' | 'teardown' })}>
                   <option value="setup">执行前造数 (Setup)</option>
                   <option value="teardown">执行后清理 (Teardown)</option>
                 </select>
               </label>
-              <label className="form-field" style={{ flex: 1 }}>
+              <label className="form-field">
                 适用环境（可选）
                 <select value={editing.environmentId} onChange={(e) => setEditing({ ...editing, environmentId: e.target.value })}>
                   <option value="">不限环境</option>

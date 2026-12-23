@@ -210,19 +210,24 @@ export function RunReportDialog({ run, onClose }: { run: RunSummary | RunRecord 
             </dl>}
             {summary && !allureReady && <AllureNotice summary={summary} pending={pending} />}
             {(healingMessage || proposals.length > 0) && (
-              <div className="report-diagnostics" style={{ margin: '0 0 12px 0' }}>
-                <div className="row row--between">
-                  <b>失败诊断与自愈建议（{proposals.length} 条）</b>
-                  {healingMessage && <span className="small">{healingMessage}</span>}
+              <section className="healing-panel" aria-label="失败诊断与自愈建议">
+                <div className="healing-panel__head">
+                  <span className="healing-panel__title"><Wrench size={15} aria-hidden="true" />失败诊断与自愈建议（{proposals.length} 条）</span>
+                  {healingMessage && <span className="healing-panel__msg">{healingMessage}</span>}
                 </div>
                 {proposals.map((item) => {
                   const hasPatch = Object.keys(item.patch || {}).length > 0
                   const classLabel = item.classification === 'stale_case' ? '用例契约过期' : item.classification === 'env_issue' ? '环境/凭据问题' : '疑似服务 Bug'
+                  const chipClass = item.classification === 'stale_case' ? 'healing-chip--stale' : item.classification === 'env_issue' ? 'healing-chip--env' : 'healing-chip--bug'
                   const statusLabel = item.status === 'verified' ? '已复测通过' : item.status === 'applied' ? '已应用修复' : item.status === 'rejected' ? '已忽略' : '待处理'
                   return (
-                    <div key={item.id} style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border, #e5e7eb)' }}>
-                      <div className="row row--between" style={{ gap: 8, flexWrap: 'wrap' }}>
-                        <span><strong>{item.caseName}</strong> · <code>{classLabel}</code> · <span className="small muted">{statusLabel}</span></span>
+                    <article key={item.id} className="healing-card">
+                      <div className="healing-card__head">
+                        <div className="healing-card__meta">
+                          <strong>{item.caseName}</strong>
+                          <span className={`healing-chip ${chipClass}`}>{classLabel}</span>
+                          <span className="small muted">{statusLabel}</span>
+                        </div>
                         <div className="row" style={{ gap: 6 }}>
                           {hasPatch && item.status === 'pending' && (
                             <button
@@ -251,17 +256,17 @@ export function RunReportDialog({ run, onClose }: { run: RunSummary | RunRecord 
                           )}
                         </div>
                       </div>
-                      <p style={{ margin: '4px 0' }}>{item.summary}</p>
-                      {item.reasoning && <p className="small muted" style={{ margin: '2px 0' }}>{item.reasoning}</p>}
+                      <p className="healing-card__summary">{item.summary}</p>
+                      {item.reasoning && <p className="healing-card__reasoning">{item.reasoning}</p>}
                       {hasPatch && (
-                        <pre className="mono small" style={{ margin: '6px 0 0', padding: 8, borderRadius: 6, background: 'rgba(0,0,0,0.04)', overflow: 'auto' }}>
+                        <pre className="code-snippet code-snippet--dark code-snippet--compact">
                           {JSON.stringify(item.patch, null, 2)}
                         </pre>
                       )}
-                    </div>
+                    </article>
                   )
                 })}
-              </div>
+              </section>
             )}
             <div className="report-result-bar">
               <h3 id="report-results-title">用例执行结果 {report && <span>{visible.length} 条</span>}</h3>
@@ -411,14 +416,17 @@ function ResultDetails({ result }: { result: RunResult }) {
       </ul>}
     </div>}
     {!!result.assertionResults?.length && (
-      <div className="report-diagnostics">
-        <b>自定义断言结果（{result.assertionResults.filter((a) => a.passed).length}/{result.assertionResults.length} 通过）</b>
-        <ul>
+      <div className="assertion-results-box">
+        <div className="assertion-results-box__head">
+          自定义断言结果（{result.assertionResults.filter((a) => a.passed).length}/{result.assertionResults.length} 通过）
+        </div>
+        <ul className="assertion-results-list">
           {result.assertionResults.map((a, idx) => (
-            <li key={idx}>
-              <span>{a.passed ? '✓' : '✗'} [{a.type}] <code>{a.target}</code> {a.operator}</span>
-              {' — '}
-              <span>{a.message}</span>
+            <li key={idx} className={`assertion-result ${a.passed ? 'assertion-result--pass' : 'assertion-result--fail'}`}>
+              {a.passed ? <CheckCircle2 size={14} aria-hidden="true" /> : <AlertTriangle size={14} aria-hidden="true" />}
+              <span>
+                <strong>[{a.type}]</strong> <code>{a.target}</code> {a.operator} — {a.message}
+              </span>
             </li>
           ))}
         </ul>

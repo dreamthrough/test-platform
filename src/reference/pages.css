@@ -1,4 +1,4 @@
-.shell[data-view="plans"], .shell[data-view="suites"], .shell[data-view="reports"] {
+.shell[data-view="plans"], .shell[data-view="suites"], .shell[data-view="reports"], .shell[data-view="team"] {
   .table { font-size: var(--fs-sm); }
   .table th, .table td { padding-left: var(--sp-3); padding-right: var(--sp-3); }
   .table .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

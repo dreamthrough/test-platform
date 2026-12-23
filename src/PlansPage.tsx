@@ -456,7 +456,7 @@ export function PlansPage({
               <Icon name="refresh" />刷新
             </button>
           </div>
-          {error && <div className="card__body small" style={{ color: 'var(--danger, #c62828)' }}>{error}</div>}
+          {error && <div className="plan-error-banner" role="alert">{error}</div>}
           <Table
             view="plans"
             empty={
@@ -522,7 +522,7 @@ export function PlansPage({
                   <Tag value={selected.enabled ? '已启用' : '已暂停'} />
                 </div>
                 <div className="card__body">
-                  {selected.description && <p className="small muted" style={{ marginTop: 0 }}>{selected.description}</p>}
+                  {selected.description && <p className="small muted" style={{ marginBottom: 12 }}>{selected.description}</p>}
                   <dl className="kv">
                     <dt>计划 ID</dt>
                     <dd className="mono">{selected.id}</dd>
@@ -543,7 +543,7 @@ export function PlansPage({
                         `（${selected.notifyOn === 'always' ? '每次均通知' : '仅失败/未过门禁'} · ${selected.hasWebhook ? 'Webhook 已加密保存' : '未配置 Webhook'}）`}
                     </dd>
                   </dl>
-                  <div className="row" style={{ flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+                  <div className="action-group">
                     <button
                       className="btn btn--primary btn--sm"
                       disabled={busyPlanId === selected.id}
@@ -660,8 +660,8 @@ export function PlansPage({
               />
             </label>
 
-            <div className="row" style={{ gap: 12 }}>
-              <label className="form-field" style={{ flex: 1 }}>
+            <div className="form-row-2">
+              <label className="form-field">
                 运行环境
                 <select
                   value={editing.environmentId}
@@ -674,7 +674,7 @@ export function PlansPage({
                   ))}
                 </select>
               </label>
-              <label className="form-field" style={{ flex: 1 }}>
+              <label className="form-field">
                 执行对象类型
                 <select
                   value={editing.targetType}
@@ -695,7 +695,7 @@ export function PlansPage({
 
             <div className="form-field">
               <span>选择执行对象（已选 {editing.targetIds.length} 项）</span>
-              <ul className="list" style={{ maxHeight: 160, overflowY: 'auto', border: '1px solid var(--border, #e5e7eb)', borderRadius: 8 }}>
+              <ul className="checklist-box">
                 {editing.targetType === 'suite' &&
                   suites.map((suite) => (
                     <li key={suite.id}>
@@ -759,9 +759,9 @@ export function PlansPage({
               </ul>
             </div>
 
-            <div className="row" style={{ gap: 12 }}>
-              <label className="form-field" style={{ flex: 1 }}>
-                Cron 表达式（5 段：分 时 日 月 周，留空表示仅手动/CI）
+            <div className="form-row-2">
+              <label className="form-field">
+                Cron 表达式（5 段，留空表示仅手动/CI）
                 <input
                   className="mono"
                   value={editing.cronExpr}
@@ -769,7 +769,7 @@ export function PlansPage({
                   placeholder="例如 0 9 * * 1-5"
                 />
               </label>
-              <label className="form-field" style={{ width: 180 }}>
+              <label className="form-field">
                 时区
                 <select value={editing.timezone} onChange={(e) => setEditing({ ...editing, timezone: e.target.value })}>
                   <option value="Asia/Shanghai">Asia/Shanghai (UTC+8)</option>
@@ -780,12 +780,12 @@ export function PlansPage({
               </label>
             </div>
 
-            <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+            <div className="cron-presets">
               {CRON_PRESETS.map((preset) => (
                 <button
                   key={preset.label}
                   type="button"
-                  className="btn btn--sm"
+                  className={editing.cronExpr === preset.value ? 'btn btn--primary btn--sm' : 'btn btn--sm'}
                   onClick={() => setEditing({ ...editing, cronExpr: preset.value })}
                 >
                   {preset.label}
@@ -793,8 +793,8 @@ export function PlansPage({
               ))}
             </div>
 
-            <div className="row" style={{ gap: 12 }}>
-              <label className="form-field" style={{ flex: 1 }}>
+            <div className="form-row-2">
+              <label className="form-field">
                 质量门禁通过率阈值（%）
                 <input
                   type="number"
@@ -809,7 +809,7 @@ export function PlansPage({
                   }
                 />
               </label>
-              <label className="form-field" style={{ flex: 1 }}>
+              <label className="form-field">
                 并发保护策略
                 <select
                   value={editing.concurrencyPolicy}
@@ -823,8 +823,8 @@ export function PlansPage({
               </label>
             </div>
 
-            <div className="row" style={{ gap: 12 }}>
-              <label className="form-field" style={{ flex: 1 }}>
+            <div className="form-row-2">
+              <label className="form-field">
                 前置造数配方 (Setup，可选)
                 <select
                   value={editing.setupRecipeId}
@@ -836,7 +836,7 @@ export function PlansPage({
                   ))}
                 </select>
               </label>
-              <label className="form-field" style={{ flex: 1 }}>
+              <label className="form-field">
                 后置清理钩子 (Teardown，可选)
                 <select
                   value={editing.teardownRecipeId}
@@ -850,8 +850,8 @@ export function PlansPage({
               </label>
             </div>
 
-            <div className="row" style={{ gap: 12 }}>
-              <label className="form-field" style={{ flex: 1 }}>
+            <div className="form-row-2">
+              <label className="form-field">
                 告警通知渠道
                 <select
                   value={editing.notifyChannel}
@@ -866,7 +866,7 @@ export function PlansPage({
                   <option value="webhook">通用 HTTP JSON Webhook</option>
                 </select>
               </label>
-              <label className="form-field" style={{ flex: 1 }}>
+              <label className="form-field">
                 通知时机
                 <select
                   value={editing.notifyOn}
@@ -940,7 +940,7 @@ export function PlansPage({
           onClose={() => setCiModalPlan(null)}
         >
           <div className="stack-4">
-            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <div className="ci-tabs">
               {(
                 [
                   ['gitlab', 'GitLab CI'],
@@ -962,18 +962,7 @@ export function PlansPage({
                 去管理 CI 令牌 →
               </a>
             </div>
-            <pre
-              className="mono small"
-              style={{
-                maxHeight: 360,
-                overflow: 'auto',
-                padding: 12,
-                borderRadius: 8,
-                background: 'var(--bg-muted, #f6f7f9)',
-                border: '1px solid var(--border, #e5e7eb)',
-                whiteSpace: 'pre',
-              }}
-            >
+            <pre className="code-snippet code-snippet--dark">
               {ciSnippets[ciTab]}
             </pre>
           </div>
