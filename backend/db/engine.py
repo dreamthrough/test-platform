@@ -287,6 +287,11 @@ def ensure_schema(engine: Engine) -> None:
     inspector = inspect(engine)
     existing_tables = set(inspector.get_table_names())
     additive_columns: dict[str, dict[str, str]] = {
+        "projects": {
+            "business_line": "TEXT NOT NULL DEFAULT ''",
+            "color": "TEXT NOT NULL DEFAULT '#1d4ed8'",
+            "archived_at": "TEXT",
+        },
         "flows": {
             "project_id": "TEXT NOT NULL DEFAULT 'default'",
             "description": "TEXT NOT NULL DEFAULT ''",

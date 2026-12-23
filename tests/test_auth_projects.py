@@ -208,3 +208,75 @@ def test_ci_api_token_scoping_and_revocation(secured_client):
         )
         assert revoked.status_code == 200
         assert ci_client.get("/api/overview", headers=ci_headers).status_code == 401
+
+
+def test_project_portfolio_business_lines_color_env_templates_and_archive(secured_client):
+    setup = secured_client.post(
+        "/api/auth/setup",
+        json={"username": "admin", "password": "Password123!", "displayName": "Admin"},
+    )
+    assert setup.status_code == 200, setup.text
+    admin_headers: dict[str, str] = {}
+
+    created = secured_client.post(
+        "/api/projects",
+        json={
+            "name": "电商交易线",
+            "slug": "ecommerce-trade",
+            "businessLine": "核心电商",
+            "color": "#0f8f8e",
+            "description": "订单与支付核心链路",
+            "seedEnvironments": True,
+        },
+        headers=admin_headers,
+    )
+    assert created.status_code == 200, created.text
+    proj = created.json()
+    assert proj["businessLine"] == "核心电商"
+    assert proj["color"] == "#0f8f8e"
+    assert proj["archivedAt"] is None
+
+    # 3 default environments seeded (开发环境, 测试环境 [active], 预发环境)
+    envs = secured_client.get(
+        "/api/environments",
+        headers={**admin_headers, "X-Project-Id": proj["id"]},
+    ).json()["items"]
+    assert {e["name"] for e in envs} == {"开发环境", "测试环境", "预发环境"}
+    assert sum(1 for e in envs if e["isActive"]) == 1
+
+    # Portfolio overview returns KPIs for both default and new business line project
+    overview = secured_client.get("/api/projects/overview", headers=admin_headers)
+    assert overview.status_code == 200, overview.text
+    by_id = {item["id"]: item for item in overview.json()["items"]}
+    assert "default" in by_id and proj["id"] in by_id
+    assert by_id[proj["id"]]["businessLine"] == "核心电商"
+    assert by_id[proj["id"]]["stats"]["envCount"] == 3
+    assert by_id["default"]["stats"]["endpointCount"] > 0
+
+    # Update color, business line, and archive / restore
+    archived = secured_client.patch(
+        f"/api/projects/{proj['id']}",
+        json={"businessLine": "大零售电商", "color": "#7c3aed", "archived": True},
+        headers=admin_headers,
+    )
+    assert archived.status_code == 200, archived.text
+    assert archived.json()["businessLine"] == "大零售电商"
+    assert archived.json()["color"] == "#7c3aed"
+    assert archived.json()["archivedAt"] is not None
+
+    # Default project cannot be archived
+    bad_archive = secured_client.patch(
+        "/api/projects/default",
+        json={"archived": True},
+        headers=admin_headers,
+    )
+    assert bad_archive.status_code == 400
+
+    # Restore archived project
+    restored = secured_client.patch(
+        f"/api/projects/{proj['id']}",
+        json={"archived": False},
+        headers=admin_headers,
+    )
+    assert restored.status_code == 200
+    assert restored.json()["archivedAt"] is None

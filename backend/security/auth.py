@@ -207,21 +207,26 @@ def _extract_bearer(request: Request) -> str | None:
     return api_token or None
 
 
+def _project_summary_wire(row, role: str) -> dict:
+    keys = row.keys()
+    return {
+        "id": row["id"],
+        "slug": row["slug"],
+        "name": row["name"],
+        "description": row["description"],
+        "businessLine": row["business_line"] if "business_line" in keys else "",
+        "color": (row["color"] if "color" in keys else None) or "#1d4ed8",
+        "archivedAt": row["archived_at"] if "archived_at" in keys else None,
+        "role": role,
+        "createdAt": row["created_at"],
+        "updatedAt": row["updated_at"],
+    }
+
+
 def list_user_projects(connection, user_id: str, platform_role: str) -> list[dict]:
     if platform_role == "admin":
         rows = connection.execute("SELECT * FROM projects ORDER BY created_at ASC, id ASC").fetchall()
-        return [
-            {
-                "id": row["id"],
-                "slug": row["slug"],
-                "name": row["name"],
-                "description": row["description"],
-                "role": "owner",
-                "createdAt": row["created_at"],
-                "updatedAt": row["updated_at"],
-            }
-            for row in rows
-        ]
+        return [_project_summary_wire(row, "owner") for row in rows]
     rows = connection.execute(
         """SELECT p.*, m.role AS member_role
         FROM projects p
@@ -230,18 +235,7 @@ def list_user_projects(connection, user_id: str, platform_role: str) -> list[dic
         ORDER BY p.created_at ASC, p.id ASC""",
         (user_id,),
     ).fetchall()
-    return [
-        {
-            "id": row["id"],
-            "slug": row["slug"],
-            "name": row["name"],
-            "description": row["description"],
-            "role": row["member_role"],
-            "createdAt": row["created_at"],
-            "updatedAt": row["updated_at"],
-        }
-        for row in rows
-    ]
+    return [_project_summary_wire(row, row["member_role"]) for row in rows]
 
 
 def ensure_bootstrap_data(connection) -> None:

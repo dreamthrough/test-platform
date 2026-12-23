@@ -17,21 +17,29 @@ from ..security import (
     list_user_projects,
     require_user,
 )
-from ..security.auth import ROLE_RANK, VALID_TOKEN_SCOPES
+from ..security.auth import DEFAULT_PROJECT_ID, ROLE_RANK, VALID_TOKEN_SCOPES
 
 router = APIRouter()
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,47}$")
+COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+DEFAULT_PROJECT_COLOR = "#1d4ed8"
 
 
 class ProjectCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     slug: str | None = Field(default=None, max_length=48)
     description: str = Field(default="", max_length=300)
+    businessLine: str = Field(default="", max_length=60)
+    color: str = Field(default=DEFAULT_PROJECT_COLOR, max_length=16)
+    seedEnvironments: bool = True
 
 
 class ProjectUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
     description: str | None = Field(default=None, max_length=300)
+    businessLine: str | None = Field(default=None, max_length=60)
+    color: str | None = Field(default=None, max_length=16)
+    archived: bool | None = None
 
 
 class MemberUpsertRequest(BaseModel):
@@ -71,10 +79,93 @@ def _slugify(name: str) -> str:
     return f"proj-{uuid.uuid4().hex[:8]}"
 
 
+def _normalize_color(value: str | None) -> str:
+    cleaned = (value or "").strip()
+    if cleaned and COLOR_RE.fullmatch(cleaned):
+        return cleaned.lower()
+    return DEFAULT_PROJECT_COLOR
+
+
+def _project_wire(row, role: str = "owner") -> dict:
+    keys = row.keys()
+    return {
+        "id": row["id"],
+        "slug": row["slug"],
+        "name": row["name"],
+        "description": row["description"],
+        "businessLine": row["business_line"] if "business_line" in keys else "",
+        "color": (row["color"] if "color" in keys else None) or DEFAULT_PROJECT_COLOR,
+        "archivedAt": row["archived_at"] if "archived_at" in keys else None,
+        "role": role,
+        "createdAt": row["created_at"],
+        "updatedAt": row["updated_at"],
+    }
+
+
 @router.get("/api/projects")
 def list_projects(auth: AuthContext = require_user()):
     with rt.db() as connection:
         return {"items": list_user_projects(connection, auth.user_id, auth.platform_role)}
+
+
+@router.get("/api/projects/overview")
+def projects_portfolio_overview(auth: AuthContext = require_user()):
+    """Return every accessible project enriched with portfolio KPIs for the Projects Hub."""
+    cutoff_7d = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat(timespec="seconds")
+    with rt.db() as connection:
+        projects = list_user_projects(connection, auth.user_id, auth.platform_role)
+        items = []
+        for proj in projects:
+            pid = proj["id"]
+            ep_count = connection.execute("SELECT COUNT(*) FROM endpoints WHERE project_id=?", (pid,)).fetchone()[0]
+            case_count = connection.execute("SELECT COUNT(*) FROM cases WHERE project_id=?", (pid,)).fetchone()[0]
+            plan_count = connection.execute("SELECT COUNT(*) FROM test_plans WHERE project_id=?", (pid,)).fetchone()[0]
+            env_count = connection.execute("SELECT COUNT(*) FROM environments WHERE project_id=?", (pid,)).fetchone()[0]
+            member_count = connection.execute(
+                "SELECT COUNT(*) FROM project_members WHERE project_id=?", (pid,)
+            ).fetchone()[0]
+            runs_7d = connection.execute(
+                """SELECT status, case_total, pass_count, fail_count
+                   FROM runs
+                   WHERE project_id=? AND started_at >= ? AND status NOT IN ('queued', 'running')""",
+                (pid, cutoff_7d),
+            ).fetchall()
+            total_cases_7d = sum(int(r["case_total"] or 0) for r in runs_7d)
+            pass_cases_7d = sum(int(r["pass_count"] or 0) for r in runs_7d)
+            fail_cases_7d = sum(int(r["fail_count"] or 0) for r in runs_7d)
+            pass_rate_7d = round(pass_cases_7d * 100.0 / total_cases_7d, 1) if total_cases_7d > 0 else None
+            last_row = connection.execute(
+                """SELECT id, name, status, case_total, pass_count, fail_count, environment_name, started_at
+                   FROM runs WHERE project_id=? ORDER BY started_at DESC, id DESC LIMIT 1""",
+                (pid,),
+            ).fetchone()
+            last_run = None
+            if last_row:
+                ct = int(last_row["case_total"] or 0)
+                pc = int(last_row["pass_count"] or 0)
+                last_run = {
+                    "id": last_row["id"],
+                    "name": last_row["name"],
+                    "status": last_row["status"],
+                    "environmentName": last_row["environment_name"],
+                    "passRate": round(pc * 100.0 / ct, 1) if ct > 0 else None,
+                    "startedAt": last_row["started_at"],
+                }
+            items.append({
+                **proj,
+                "stats": {
+                    "endpointCount": ep_count,
+                    "caseCount": case_count,
+                    "planCount": plan_count,
+                    "envCount": env_count,
+                    "memberCount": member_count,
+                    "runCount7d": len(runs_7d),
+                    "passRate7d": pass_rate_7d,
+                    "failCount7d": fail_cases_7d,
+                },
+                "lastRun": last_run,
+            })
+    return {"items": items}
 
 
 @router.post("/api/projects")
@@ -87,6 +178,8 @@ def create_project(body: ProjectCreateRequest, auth: AuthContext = require_user(
     slug = (body.slug or "").strip().lower() or _slugify(name)
     if not SLUG_RE.fullmatch(slug):
         raise HTTPException(400, "项目标识需为 2-48 位小写字母、数字、下划线或连字符")
+    business_line = body.businessLine.strip()
+    color = _normalize_color(body.color)
     ts = rt.now()
     project_id = uuid.uuid4().hex[:12]
     with rt.db() as connection:
@@ -94,9 +187,9 @@ def create_project(body: ProjectCreateRequest, auth: AuthContext = require_user(
         if connection.execute("SELECT 1 FROM projects WHERE lower(slug)=lower(?)", (slug,)).fetchone():
             raise HTTPException(409, "该项目标识已存在")
         connection.execute(
-            """INSERT INTO projects(id, slug, name, description, created_by, created_at, updated_at)
-            VALUES(?, ?, ?, ?, ?, ?, ?)""",
-            (project_id, slug, name, body.description.strip(), auth.user_id, ts, ts),
+            """INSERT INTO projects(id, slug, name, description, business_line, color, created_by, created_at, updated_at)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (project_id, slug, name, body.description.strip(), business_line, color, auth.user_id, ts, ts),
         )
         if auth.auth_type == "session":
             connection.execute(
@@ -105,22 +198,20 @@ def create_project(body: ProjectCreateRequest, auth: AuthContext = require_user(
                 ON CONFLICT (project_id, user_id) DO NOTHING""",
                 (project_id, auth.user_id, ts),
             )
-        # Seed a default environment for the new project so it is immediately usable.
-        connection.execute(
-            """INSERT INTO environments(id, project_id, name, base_url, auth_type, is_active, variables_json, updated_at)
-            VALUES(?, ?, '测试环境', '', 'bearer', 1, '[]', ?)""",
-            (f"env-{project_id[:8]}", project_id, ts),
+        # Seed standard environment templates so the new business line is immediately ready.
+        env_templates = (
+            [("dev", "开发环境", 0), ("test", "测试环境", 1), ("staging", "预发环境", 0)]
+            if body.seedEnvironments
+            else [("test", "测试环境", 1)]
         )
+        for suffix, env_name, is_active in env_templates:
+            connection.execute(
+                """INSERT INTO environments(id, project_id, name, base_url, auth_type, is_active, variables_json, updated_at)
+                VALUES(?, ?, ?, '', 'bearer', ?, '[]', ?)""",
+                (f"env-{project_id[:8]}-{suffix}", project_id, env_name, is_active, ts),
+            )
         row = connection.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
-    return {
-        "id": row["id"],
-        "slug": row["slug"],
-        "name": row["name"],
-        "description": row["description"],
-        "role": "owner",
-        "createdAt": row["created_at"],
-        "updatedAt": row["updated_at"],
-    }
+    return _project_wire(row, "owner")
 
 
 @router.patch("/api/projects/{project_id}")
@@ -133,20 +224,28 @@ def update_project(project_id: str, body: ProjectUpdateRequest, auth: AuthContex
         if not name:
             raise HTTPException(400, "项目名称不能为空")
         description = body.description.strip() if body.description is not None else row["description"]
+        business_line = body.businessLine.strip() if body.businessLine is not None else (row["business_line"] or "")
+        color = _normalize_color(body.color) if body.color is not None else (row["color"] or DEFAULT_PROJECT_COLOR)
+        archived_at = row["archived_at"]
+        if body.archived is True:
+            if project_id == DEFAULT_PROJECT_ID:
+                raise HTTPException(400, "默认项目不可归档")
+            active_count = connection.execute(
+                "SELECT COUNT(*) FROM projects WHERE archived_at IS NULL"
+            ).fetchone()[0]
+            if active_count <= 1 and row["archived_at"] is None:
+                raise HTTPException(400, "至少需保留一个活跃项目")
+            archived_at = archived_at or rt.now()
+        elif body.archived is False:
+            archived_at = None
         connection.execute(
-            "UPDATE projects SET name=?, description=?, updated_at=? WHERE id=?",
-            (name, description, rt.now(), project_id),
+            """UPDATE projects
+               SET name=?, description=?, business_line=?, color=?, archived_at=?, updated_at=?
+               WHERE id=?""",
+            (name, description, business_line, color, archived_at, rt.now(), project_id),
         )
         updated = connection.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
-    return {
-        "id": updated["id"],
-        "slug": updated["slug"],
-        "name": updated["name"],
-        "description": updated["description"],
-        "role": "owner",
-        "createdAt": updated["created_at"],
-        "updatedAt": updated["updated_at"],
-    }
+    return _project_wire(updated, "owner")
 
 
 @router.get("/api/projects/{project_id}/members")

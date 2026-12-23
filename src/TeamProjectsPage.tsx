@@ -240,11 +240,13 @@ export function TeamProjectsPage({
           <ul className="list">
             {projects.map((item) => (
               <li key={item.id}>
+                <span className="project-dot project-dot--lg" style={{ background: item.color || '#1d4ed8' }} aria-hidden="true" />
                 <span className="t">
-                  <strong>{item.name}</strong>
+                  <strong>{item.name}</strong>{' '}
+                  {item.businessLine && <span className="project-line-badge" style={{ display: 'inline-flex', marginLeft: 4 }}>{item.businessLine}</span>}
                   <span>{item.slug} · {item.description || '无描述'}</span>
                 </span>
-                <Tag value={item.id === activeProject?.id ? '已激活' : ROLE_LABELS[item.role]} />
+                <Tag value={item.archivedAt ? '已停用' : item.id === activeProject?.id ? '已激活' : ROLE_LABELS[item.role]} />
                 {item.id !== activeProject?.id && (
                   <button className="btn btn--sm" onClick={() => onSelectProject(item.id)}>切换</button>
                 )}

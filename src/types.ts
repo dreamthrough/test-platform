@@ -1,4 +1,4 @@
-export type PageKey = 'overview' | 'coverage' | 'interfaces' | 'dependencies' | 'spec' | 'cases' | 'flows' | 'datasets' | 'environment' | 'suites' | 'plans' | 'reports' | 'agent' | 'ai' | 'team' | 'report-detail'
+export type PageKey = 'projects' | 'overview' | 'coverage' | 'interfaces' | 'dependencies' | 'spec' | 'cases' | 'flows' | 'datasets' | 'environment' | 'suites' | 'plans' | 'reports' | 'agent' | 'ai' | 'team' | 'report-detail'
 
 export type PlatformUser = {
   id: string
@@ -18,9 +18,33 @@ export type ProjectSummary = {
   slug: string
   name: string
   description: string
+  businessLine?: string
+  color?: string
+  archivedAt?: string | null
   role: ProjectRole
   createdAt?: string
   updatedAt?: string
+}
+
+export type ProjectPortfolioItem = ProjectSummary & {
+  stats: {
+    endpointCount: number
+    caseCount: number
+    planCount: number
+    envCount: number
+    memberCount: number
+    runCount7d: number
+    passRate7d: number | null
+    failCount7d: number
+  }
+  lastRun?: {
+    id: string
+    name: string
+    status: string
+    environmentName: string
+    passRate: number | null
+    startedAt: string
+  } | null
 }
 
 export type ProjectMember = {

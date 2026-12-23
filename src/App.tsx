@@ -14,6 +14,7 @@ import { EnvironmentPage } from './EnvironmentPage'
 import { FlowEditor, FlowsPage } from './FlowsPage'
 import { InterfacesPage, type SpecSummary } from './InterfacesPage'
 import { PlansPage } from './PlansPage'
+import { ProjectFormModal, ProjectsHubPage } from './ProjectsHubPage'
 import { RunReportDialog } from './RunReportDialog'
 import { SuiteModal, SuitesPage } from './SuitesPage'
 import { TeamProjectsPage } from './TeamProjectsPage'
@@ -43,7 +44,8 @@ function readWorkspaceLocation() {
   const linkedReportId = report && /^[0-9a-f]{12}$/i.test(report) ? report.toLowerCase() : null
   const editor: EditorRoute | null = (page === 'cases' || page === 'flows') && (kind === 'case' || kind === 'flow') && /^[\w-]+$/.test(id || '')
     ? { origin: page, kind, id } : null
-  return { page: modulePage as PageKey, editor, highlighted, linkedReportId, detailId: kind, endpoint: params.get('endpoint') }
+  const requestedProject = params.get('project') || params.get('projectId')
+  return { page: modulePage as PageKey, editor, highlighted, linkedReportId, detailId: kind, endpoint: params.get('endpoint'), requestedProject }
 }
 
 export default function App() {
@@ -60,7 +62,7 @@ export default function App() {
   const [environments, setEnvironments] = useState<TestEnvironment[]>([])
   const [runs, setRuns] = useState<RunSummary[]>([])
   const [busy, setBusy] = useState(false)
-  const [modal, setModal] = useState<'import' | 'generate' | 'generate-single' | 'suite' | 'dataset' | null>(null)
+  const [modal, setModal] = useState<'import' | 'generate' | 'generate-single' | 'suite' | 'dataset' | 'new-project' | null>(null)
   const [editingSuite, setEditingSuite] = useState<TestSuite>()
   const [singleGenerateEndpoint, setSingleGenerateEndpoint] = useState<Endpoint | null>(null)
   const [toast, setToast] = useState('')
@@ -99,8 +101,12 @@ export default function App() {
   const syncProjects = useCallback((items: ProjectSummary[]) => {
     setProjects(items)
     if (!items.length) return
+    const urlReq = readWorkspaceLocation().requestedProject
+    const matchedUrl = urlReq ? items.find((item) => item.id === urlReq || item.slug === urlReq) : undefined
     const current = getActiveProjectId()
-    const valid = items.some((item) => item.id === current) ? current : items[0].id
+    const activeItems = items.filter((item) => !item.archivedAt)
+    const fallback = activeItems[0]?.id || items[0].id
+    const valid = matchedUrl?.id || (items.some((item) => item.id === current) ? current : fallback)
     setActiveProjectId(valid)
     setActiveProjectIdState(valid)
   }, [])
@@ -131,8 +137,21 @@ export default function App() {
     return () => window.removeEventListener('api:unauthorized', onUnauthorized)
   }, [])
 
-  const navigate = (path: string, replace = false) => {
-    const hash = `#/${path}`
+  const activeProject = projects.find((item) => item.id === activeProjectId) || projects[0]
+
+  const withProjectHash = useCallback((path: string, projectOverride?: ProjectSummary) => {
+    const clean = path.replace(/^#?\/?/, '')
+    if (clean === 'projects' || clean.startsWith('projects?')) return `#/${clean}`
+    const proj = projectOverride || activeProject
+    if (!proj) return `#/${clean}`
+    const [base, existingQuery] = clean.split('?')
+    const params = new URLSearchParams(existingQuery || '')
+    params.set('project', proj.slug || proj.id)
+    return `#/${base}?${params.toString()}`
+  }, [activeProject])
+
+  const navigate = (path: string, replace = false, projectOverride?: ProjectSummary) => {
+    const hash = withProjectHash(path, projectOverride)
     if (location.hash !== hash) {
       if (replace) history.replaceState(null, '', hash)
       else history.pushState(null, '', hash)
@@ -198,11 +217,30 @@ export default function App() {
     }
   }, [reload, authLoaded, authRequired, authenticated, activeProjectId])
 
-  const selectProject = (projectId: string) => {
+  useEffect(() => {
+    const req = workspaceLocation.requestedProject
+    if (!req || !projects.length) return
+    const match = projects.find((item) => item.id === req || item.slug === req)
+    if (match && match.id !== activeProjectId) {
+      setActiveProjectId(match.id)
+      setActiveProjectIdState(match.id)
+      setSelectedRun(null)
+      setActiveRunId('')
+    }
+  }, [workspaceLocation.requestedProject, projects, activeProjectId])
+
+  const selectProject = (projectId: string, navigateToOverview = false) => {
+    const target = projects.find((item) => item.id === projectId)
     setActiveProjectId(projectId)
     setActiveProjectIdState(projectId)
     setSelectedRun(null)
     setActiveRunId('')
+    if (navigateToOverview) {
+      navigate('overview', false, target)
+    } else if (page !== 'projects') {
+      const currentPath = location.hash.slice(2) || page
+      navigate(currentPath, true, target)
+    }
   }
 
   const handleLogout = async () => {
@@ -390,7 +428,7 @@ export default function App() {
     )
   }
 
-  return <Platform.Provider value={{ page, setAgentEntry, mobile: mobileNavOpen, setMobile: setMobileNavOpen, refresh: reload, notify, cases, runs, showRun }}>
+  return <Platform.Provider value={{ page, setAgentEntry, mobile: mobileNavOpen, setMobile: setMobileNavOpen, refresh: reload, notify, cases, runs, showRun, activeProject }}>
     <div className={'shell' + (collapsed ? ' compact' : '') + (editor ? ' editor-open' : '')} data-view={page} onKeyDown={(event) => {
       if (event.key === 'Escape') { setMobileNavOpen(false); setPreflightIssues([]) }
     }}>
@@ -401,7 +439,9 @@ export default function App() {
         authRequired={authRequired}
         projects={projects}
         activeProjectId={activeProjectId}
-        onSelectProject={selectProject}
+        onSelectProject={(id) => selectProject(id, false)}
+        onCreateProject={() => setModal('new-project')}
+        onOpenProjectsHub={() => setPage('projects')}
         onLogout={() => void handleLogout()}
       />
       <main className={page === 'overview' ? 'main main--canvas' : 'main'} ref={main}>
@@ -420,6 +460,7 @@ export default function App() {
           onRun={() => void runTests([editingCase.id])} onDone={async (message) => { await reload(); notify(message) }} /> :
           <div className="case-workbench"><WorkbenchHeader title={apiLoaded ? (apiReady ? '找不到编辑对象' : '无法连接测试引擎') : '正在加载'} subtitle="测试用例编辑"
             backLabel={editorBackLabel} onBack={() => setPage(editor.origin)} /></div>}</Frame> : <>
+          {page === 'projects' && <ProjectsHubPage activeProjectId={activeProjectId} isAdmin={currentUser?.role === 'admin'} onEnterProject={(id, go) => selectProject(id, go)} onProjectsChanged={loadAuthStatus} />}
           {page === 'overview' && <OverviewPage overview={overview} environments={environments} onImport={() => setModal('import')} onGenerate={generate} />}
           {page === 'coverage' && <CoveragePage endpoints={endpoints} onGenerate={generate} onSingle={generateSingle} />}
           {page === 'dependencies' && <DependenciesPage flows={flows} endpoints={endpoints} onCreate={() => openFlow()} onEdit={openFlow} />}
@@ -450,6 +491,12 @@ export default function App() {
         setModal(null); setSuites((items) => [suite, ...items.filter((item) => item.id !== suite.id)]); notify('测试套件已保存')
       }} />}
       {modal === 'dataset' && <DatasetModal onClose={() => setModal(null)} onDone={async (message) => { setModal(null); await reload(); notify(message) }} />}
+      {modal === 'new-project' && <ProjectFormModal onClose={() => setModal(null)} onSaved={async (saved) => {
+        setModal(null)
+        await loadAuthStatus()
+        selectProject(saved.id, true)
+        notify(`已创建并进入项目「${saved.name}」`)
+      }} />}
       {agentTurns.map(({ id, execution }) => execution?.state === 'submitted' && !execution.loadFailed && isRunPending(execution.summary.status)
         ? <AgentRunTracker key={execution.summary.id} runId={execution.summary.id} turnId={id}
           onUpdate={updateAgentRun} onLoadFailed={setAgentRunLoadFailed} /> : null)}

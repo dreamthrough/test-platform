@@ -1,6 +1,7 @@
 import type { PageKey } from '../types'
 
 export const navPages: {key: PageKey; group: string; title: string; icon: string; desc: string}[] = [
+  { key: 'projects', group: '测试工作台', title: '项目大厅', icon: 'grid', desc: '按业务线与项目完全隔离接口、用例、环境与报告，一览各业务线质量健康度' },
   { key: 'overview', group: '测试工作台', title: '测试概览', icon: 'gauge', desc: '查看接口用例执行趋势、结果分布与环境表现' },
   { key: 'coverage', group: '测试工作台', title: '接口覆盖率', icon: 'donut', desc: '按接口维度统计用例覆盖情况，未覆盖接口会优先出现在建议列表' },
   { key: 'interfaces', group: '接口资产', title: '接口管理', icon: 'api', desc: '集中管理接口定义、调试请求、关联用例与依赖' },

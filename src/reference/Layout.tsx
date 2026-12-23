@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Check, ChevronsUpDown, Plus } from 'lucide-react'
 import { navPages } from './pages'
 import type { PageKey, PlatformUser, ProjectSummary, RunSummary, TestCase } from '../types'
 import { formatDate } from '../lib/formatDate'
@@ -8,6 +9,7 @@ export const Platform = createContext({
   page: 'cases' as PageKey, refresh: async () => {}, runs: [] as RunSummary[], cases: [] as TestCase[],
   notify: (_message: string) => {}, showRun: (_id: string) => {},
   mobile: false, setMobile: (_open: boolean) => {},
+  activeProject: undefined as ProjectSummary | undefined,
 })
 export function Icon({ name, className }: {name: string; className?: string}) {
   return <svg aria-hidden="true" className={className}><use href={'/icons.svg#i-' + name} /></svg>
@@ -23,6 +25,8 @@ export function Sidebar({
   projects = [],
   activeProjectId,
   onSelectProject,
+  onCreateProject,
+  onOpenProjectsHub,
   onLogout,
 }: {
   collapsed: boolean
@@ -32,43 +36,146 @@ export function Sidebar({
   projects?: ProjectSummary[]
   activeProjectId?: string
   onSelectProject?: (id: string) => void
+  onCreateProject?: () => void
+  onOpenProjectsHub?: () => void
   onLogout?: () => void
 }) {
   const {page, mobile, setMobile} = useContext(Platform)
   const current = page === 'report-detail' ? 'reports' : page
   const sidebar = useRef<HTMLElement>(null)
+  const switcherRef = useRef<HTMLDivElement>(null)
+  const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [projectSearch, setProjectSearch] = useState('')
+
+  const activeProjects = projects.filter((item) => !item.archivedAt)
+  const activeProj = projects.find((item) => item.id === activeProjectId) || activeProjects[0] || projects[0]
+  const visibleProjects = (activeProjects.length ? activeProjects : projects).filter((item) => {
+    const q = projectSearch.trim().toLowerCase()
+    if (!q) return true
+    return [item.name, item.slug, item.businessLine || ''].join(' ').toLowerCase().includes(q)
+  })
+
   useEffect(() => {
-    document.title = info(page).title + ' · 接口自动化测试'
+    if (!switcherOpen) return
+    const onPointer = (event: MouseEvent) => {
+      if (switcherRef.current && !switcherRef.current.contains(event.target as Node)) {
+        setSwitcherOpen(false)
+      }
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSwitcherOpen(false)
+    }
+    document.addEventListener('mousedown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [switcherOpen])
+
+  useEffect(() => {
+    document.title = (activeProj ? `[${activeProj.name}] ` : '') + info(page).title + ' · 接口自动化测试'
     sidebar.current?.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'})
-  }, [page, mobile])
+  }, [page, mobile, activeProj])
   return <>
     {mobile && <button aria-label="关闭菜单" className="nav-shade" onClick={() => setMobile(false)} />}
     <aside className={'sidebar' + (mobile ? ' is-open' : '')} ref={sidebar} id="navigation">
       <div className="brand">
-        <a className="brand__logo" href="#/overview" aria-label="返回测试概览"><Icon name="flask" className="icon" /></a>
-        <a className="brand__name" href="#/overview">接口自动化测试</a>
+        <a className="brand__logo" href="#/projects" aria-label="返回项目大厅"><Icon name="flask" className="icon" /></a>
+        <a className="brand__name" href="#/projects">接口自动化测试</a>
         <button className="brand__collapse" onClick={() => mobile ? setMobile(false) : toggle()} aria-label={collapsed ? '展开侧栏' : '收起侧栏'}><Icon name="panel" className="icon" /></button>
       </div>
-      {projects.length > 0 && onSelectProject && (
-        <div className="sidebar__workspace">
-          <label htmlFor="sidebar-project-select">当前项目</label>
-          <select
-            id="sidebar-project-select"
-            value={activeProjectId || projects[0]?.id || 'default'}
-            onChange={(event) => onSelectProject(event.target.value)}
+      {projects.length > 0 && onSelectProject && activeProj && (
+        <div className="workspace-switcher" ref={switcherRef}>
+          <button
+            type="button"
+            className="workspace-switcher__btn"
+            aria-haspopup="listbox"
+            aria-expanded={switcherOpen}
+            onClick={() => { setSwitcherOpen((open) => !open); setProjectSearch('') }}
           >
-            {projects.map((project) => (
-              <option key={project.id} value={project.id}>{project.name}</option>
-            ))}
-          </select>
+            <span className="project-dot project-dot--lg" style={{ background: activeProj.color || '#1d4ed8' }} aria-hidden="true" />
+            <span className="workspace-switcher__text">
+              <span className="workspace-switcher__name">{activeProj.name}</span>
+              <span className="workspace-switcher__sub">{activeProj.businessLine || activeProj.slug}</span>
+            </span>
+            <ChevronsUpDown size={14} className="workspace-switcher__chev" aria-hidden="true" />
+          </button>
+          {switcherOpen && (
+            <div className="workspace-popover" role="listbox" aria-label="切换业务线项目">
+              {projects.length > 3 && (
+                <div className="workspace-popover__search">
+                  <input
+                    type="search"
+                    value={projectSearch}
+                    onChange={(e) => setProjectSearch(e.target.value)}
+                    placeholder="搜索项目或业务线..."
+                    autoFocus
+                  />
+                </div>
+              )}
+              <div className="workspace-popover__list">
+                {visibleProjects.map((project) => {
+                  const selected = project.id === activeProj.id
+                  return (
+                    <button
+                      key={project.id}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      className={'workspace-popover__item' + (selected ? ' is-active' : '')}
+                      onClick={() => {
+                        onSelectProject(project.id)
+                        setSwitcherOpen(false)
+                        setMobile(false)
+                      }}
+                    >
+                      <span className="project-dot" style={{ background: project.color || '#1d4ed8' }} aria-hidden="true" />
+                      <span className="workspace-popover__item-main">
+                        <strong>{project.name}</strong>
+                        <span>{project.businessLine || project.slug}</span>
+                      </span>
+                      {selected && <Check size={14} color="var(--primary)" aria-hidden="true" />}
+                    </button>
+                  )
+                })}
+                {!visibleProjects.length && <div className="empty-note" style={{ padding: '14px 8px' }}>无匹配项目</div>}
+              </div>
+              <div className="workspace-popover__foot">
+                {onCreateProject && (
+                  <button
+                    type="button"
+                    className="btn--link small"
+                    onClick={() => { setSwitcherOpen(false); onCreateProject() }}
+                  >
+                    <Plus size={13} />新建项目
+                  </button>
+                )}
+                {onOpenProjectsHub && (
+                  <button
+                    type="button"
+                    className="btn--link small"
+                    onClick={() => { setSwitcherOpen(false); onOpenProjectsHub() }}
+                  >
+                    全部项目大厅 →
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
       <nav className="nav" aria-label="主导航" onClick={() => setMobile(false)}>
         {groups.map(group => <div className="nav__group" key={group}>
           <div className="nav__title">{group}</div>
-          {navPages.filter(item => item.group === group).map(({key,title,icon}) => <a key={key} className={'nav__item' + (current === key ? ' is-active' : '')} aria-current={current === key ? 'page' : undefined} aria-label={title} title={title} href={'#/' + key}>
-            <Icon name={icon} /><span>{title}</span>
-          </a>)}
+          {navPages.filter(item => item.group === group).map(({key,title,icon}) => {
+            const href = key === 'projects' || !activeProj
+              ? '#/' + key
+              : '#/' + key + '?project=' + encodeURIComponent(activeProj.slug || activeProj.id)
+            return <a key={key} className={'nav__item' + (current === key ? ' is-active' : '')} aria-current={current === key ? 'page' : undefined} aria-label={title} title={title} href={href}>
+              <Icon name={icon} /><span>{title}</span>
+            </a>
+          })}
         </div>)}
       </nav>
       {user && (
@@ -89,7 +196,7 @@ const refreshLabels: Partial<Record<PageKey, string>> = { cases:'重新读取用
 export function Frame({children, count, actions, desc, onRefresh, customHead, editor}: {
   children: ReactNode; count?: ReactNode; actions?: ReactNode; desc?: ReactNode; onRefresh?: () => void | Promise<void>; customHead?: ReactNode; editor?: boolean
 }) {
-  const {page, refresh, setMobile, runs, showRun, setAgentEntry} = useContext(Platform)
+  const {page, refresh, setMobile, runs, showRun, setAgentEntry, activeProject} = useContext(Platform)
   const {title,group,desc:description} = info(page)
   const [refreshing,setRefreshing] = useState(false)
   const pending = runs.find(run => ['running','queued'].includes(run.status))
@@ -100,7 +207,18 @@ export function Frame({children, count, actions, desc, onRefresh, customHead, ed
   return <>
     <header className="topbar">
       <button className="icon-btn mobile-navigation" aria-controls="navigation" aria-label="打开模块导航" onClick={() => setMobile(true)}><Icon name="panel" /></button>
-      <div className="crumbs"><a href="#/overview">{group}</a><span className="crumbs__sep">/</span><strong>{title}</strong></div>
+      <div className="crumbs">
+        {activeProject && page !== 'projects' && (
+          <>
+            <a className="topbar-project-pill" href="#/projects" title={`当前项目：${activeProject.name}（点击进入项目大厅）`}>
+              <span className="project-dot" style={{ background: activeProject.color || '#1d4ed8' }} aria-hidden="true" />
+              <span className="topbar-project-pill__name">{activeProject.name}</span>
+            </a>
+            <span className="crumbs__sep">/</span>
+          </>
+        )}
+        <a href="#/overview">{group}</a><span className="crumbs__sep">/</span><strong>{title}</strong>
+      </div>
       <span className="topbar__spacer" />
       {pending && <button className="btn btn--text" onClick={() => showRun(pending.id)}>正在执行</button>}
       {count != null && <span className="small muted nums">{count}</span>}
