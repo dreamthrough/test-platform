@@ -11,11 +11,13 @@ from pydantic import BaseModel, Field
 
 from ..runtime import rt
 from ..ai_connection import AiConnection
+from ..pytest_harness.assertions import validate_assertions_payload
 from ..security import AuthContext, require_project
 from ..services.execution import request_contract
 from ..services.openapi import (
     NO_SAMPLE, build_cases, case_for, decode_endpoint, positive_status,
 )
+from .flows import validate_flow_steps
 from .providers import resolve_ai_connection
 
 router = APIRouter()
@@ -28,7 +30,8 @@ def case_wire(row) -> dict[str, Any]:
             "endpointId": row["endpoint_id"] or "", "query": json.loads(row["query_json"] or "{}"),
             "pathValues": json.loads(row["path_values_json"] or "{}"), "headers": json.loads(row["headers_json"] or "{}"),
             "body": json.loads(row["body_json"]) if row["body_json"] is not None else None,
-            "authOverride": row["auth_override"], "steps": json.loads(row["steps_json"]) if row["steps_json"] else None}
+            "authOverride": row["auth_override"], "steps": json.loads(row["steps_json"]) if row["steps_json"] else None,
+            "assertions": json.loads(row["assertions_json"] or "[]") if "assertions_json" in row.keys() else []}
 
 
 def case_draft_wire(row) -> dict[str, Any]:
@@ -43,6 +46,7 @@ def case_draft_wire(row) -> dict[str, Any]:
         "headers": json.loads(row["headers_json"] or "{}"),
         "body": json.loads(row["body_json"]) if row["body_json"] is not None else None,
         "authOverride": row["auth_override"], "steps": json.loads(row['steps_json'] or 'null'),
+        "assertions": json.loads(row["assertions_json"] or "[]") if "assertions_json" in row.keys() else [],
     }
 
 
@@ -457,6 +461,7 @@ class CaseUpdate(BaseModel):
     body: Any = None
     authOverride: str | None = None
     steps: list[dict[str, Any]] | None = None
+    assertions: list[dict[str, Any]] | None = None
 
 
 @router.patch("/api/cases/{case_id}")
@@ -476,13 +481,21 @@ def update_case(case_id: str, body: CaseUpdate, auth: AuthContext = require_proj
         raise HTTPException(400, "预期状态码必须在 100 到 599 之间")
     if changes.get("authOverride") not in (None, "none"):
         raise HTTPException(400, "认证覆盖仅支持 none 或跟随当前环境")
+    if "assertions" in changes:
+        try:
+            changes["assertions"] = validate_assertions_payload(changes["assertions"])
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
 
     columns = {
         "name": "name", "category": "category", "priority": "priority", "method": "method", "path": "path",
         "expectedStatus": "expected_status", "enabled": "enabled", "authOverride": "auth_override",
         "environmentId": "environment_id",
     }
-    json_columns = {"query": "query_json", "pathValues": "path_values_json", "headers": "headers_json", "body": "body_json", "steps": "steps_json"}
+    json_columns = {
+        "query": "query_json", "pathValues": "path_values_json", "headers": "headers_json",
+        "body": "body_json", "steps": "steps_json", "assertions": "assertions_json",
+    }
     with rt.db() as connection:
         current = connection.execute("SELECT * FROM cases WHERE id=? AND project_id=?", (case_id, pid)).fetchone()
         if not current:

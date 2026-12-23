@@ -29,6 +29,7 @@ from ..services.openapi import (
     positive_status, read_online_document, security_schemes_from_document, source_media_type,
 )
 from ..services.secrets import resolve_runtime_secrets
+from ..services.spec_diff import record_spec_diff, spec_diff_wire
 
 ENVIRONMENT_BEARER_VARIABLES = ("access_token", "bearer_token", "token")
 router = APIRouter()
@@ -89,6 +90,18 @@ def store_spec(
     content_sha256 = hashlib.sha256(raw_document).hexdigest()
     fingerprint = canonical_json(document)
     with rt.db() as connection:
+        previous_row = connection.execute(
+            "SELECT id, raw_json FROM specs WHERE project_id=? AND title=? ORDER BY id DESC LIMIT 1",
+            (project_id, title),
+        ).fetchone()
+        previous_doc = None
+        previous_spec_id = None
+        if previous_row:
+            previous_spec_id = previous_row["id"]
+            try:
+                previous_doc = json.loads(previous_row["raw_json"])
+            except (TypeError, ValueError):
+                previous_doc = None
         candidates = connection.execute(
             "SELECT id,raw_json FROM specs WHERE project_id=? AND title=? AND source_label=? AND source_type=? ORDER BY id DESC",
             (project_id, title, source_label, source_type),
@@ -110,7 +123,50 @@ def store_spec(
             )
         count = persist_endpoints(connection, existing_id, document, project_id=project_id)
         deduplicate_endpoints(connection, project_id=project_id)
-    return {"title": title, "endpointCount": count}
+        diff_summary = record_spec_diff(
+            connection,
+            project_id=project_id,
+            spec_id=existing_id,
+            previous_spec_id=previous_spec_id if previous_spec_id != existing_id else None,
+            title=title,
+            source_label=source_label,
+            old_doc=previous_doc if previous_spec_id != existing_id else None,
+            new_doc=document,
+        )
+    response: dict[str, Any] = {"title": title, "endpointCount": count}
+    if diff_summary:
+        response["diffSummary"] = {
+            "id": diff_summary["id"],
+            "addedCount": diff_summary["addedCount"],
+            "removedCount": diff_summary["removedCount"],
+            "changedCount": diff_summary["changedCount"],
+            "breakingCount": diff_summary["breakingCount"],
+            "impactedCaseCount": diff_summary["impactedCaseCount"],
+        }
+    return response
+
+
+@router.get("/api/specs/diffs")
+def list_spec_diffs(limit: int = 30, auth: AuthContext = require_project("viewer", token_scope="read")):
+    capped = max(1, min(100, limit))
+    with rt.db() as connection:
+        rows = connection.execute(
+            "SELECT * FROM spec_diffs WHERE project_id=? ORDER BY created_at DESC, id DESC LIMIT ?",
+            (auth.project_id, capped),
+        ).fetchall()
+    return {"items": [spec_diff_wire(row) for row in rows]}
+
+
+@router.get("/api/specs/diffs/{diff_id}")
+def get_spec_diff(diff_id: str, auth: AuthContext = require_project("viewer", token_scope="read")):
+    with rt.db() as connection:
+        row = connection.execute(
+            "SELECT * FROM spec_diffs WHERE id=? AND project_id=?",
+            (diff_id, auth.project_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "变更记录不存在")
+    return spec_diff_wire(row, include_detail=True)
 
 
 @router.get("/api/specs/{spec_id}/document")

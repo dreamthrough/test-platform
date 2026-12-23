@@ -135,6 +135,7 @@ from .routers import cases as cases_router  # noqa: E402
 from .routers import ci as ci_router  # noqa: E402
 from .routers import environments as environments_router  # noqa: E402
 from .routers import flows as flows_router  # noqa: E402
+from .routers import healing as healing_router  # noqa: E402
 from .routers import plans as plans_router  # noqa: E402
 from .routers import projects as projects_router  # noqa: E402
 from .routers import providers as providers_router  # noqa: E402
@@ -208,6 +209,7 @@ app.include_router(environments_router.router)
 app.include_router(cases_router.router)
 app.include_router(flows_router.router)
 app.include_router(runs_router.router)
+app.include_router(healing_router.router)
 app.include_router(plans_router.router)
 app.include_router(ci_router.router)
 app.include_router(agent_router.router)

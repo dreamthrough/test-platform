@@ -167,6 +167,7 @@ cases = Table(
     Column("auth_override", Text, nullable=True),
     Column("request_definition_json", Text, nullable=True),
     Column("steps_json", Text, nullable=True),
+    Column("assertions_json", Text, nullable=False, server_default="[]"),
     Column("environment_id", Text, ForeignKey("environments.id"), nullable=True),
     Column("updated_at", Text, nullable=True),
 )
@@ -206,6 +207,7 @@ case_drafts = Table(
     Column("updated_at", Text, nullable=False),
     Column("position", Integer, nullable=False, server_default="0"),
     Column("steps_json", Text, nullable=True),
+    Column("assertions_json", Text, nullable=False, server_default="[]"),
     Column("endpoint_ids_json", Text, nullable=True),
 )
 Index("case_drafts_by_batch", case_drafts.c.batch_id)
@@ -459,3 +461,47 @@ plan_triggers = Table(
 )
 Index("plan_triggers_by_plan", plan_triggers.c.plan_id, plan_triggers.c.created_at)
 Index("plan_triggers_by_run", plan_triggers.c.run_id)
+
+spec_diffs = Table(
+    "spec_diffs",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("project_id", Text, nullable=False, server_default="default"),
+    Column("spec_id", Integer, ForeignKey("specs.id"), nullable=False),
+    Column("previous_spec_id", Integer, nullable=True),
+    Column("title", Text, nullable=False),
+    Column("source_label", Text, nullable=False, server_default=""),
+    Column("added_count", Integer, nullable=False, server_default="0"),
+    Column("removed_count", Integer, nullable=False, server_default="0"),
+    Column("changed_count", Integer, nullable=False, server_default="0"),
+    Column("breaking_count", Integer, nullable=False, server_default="0"),
+    Column("impacted_case_count", Integer, nullable=False, server_default="0"),
+    Column("diff_json", Text, nullable=False),
+    Column("impacted_cases_json", Text, nullable=False, server_default="[]"),
+    Column("created_at", Text, nullable=False),
+)
+Index("spec_diffs_by_project", spec_diffs.c.project_id, spec_diffs.c.created_at)
+
+healing_proposals = Table(
+    "healing_proposals",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("project_id", Text, nullable=False, server_default="default"),
+    Column("run_id", Text, nullable=False),
+    Column("case_id", Text, nullable=False),
+    Column("case_name", Text, nullable=False),
+    Column("classification", Text, nullable=False),
+    Column("confidence", Text, nullable=False, server_default="medium"),
+    Column("summary", Text, nullable=False),
+    Column("reasoning", Text, nullable=False, server_default=""),
+    Column("patch_json", Text, nullable=False),
+    Column("before_json", Text, nullable=False),
+    Column("after_json", Text, nullable=False),
+    Column("status", Text, nullable=False, server_default="pending"),
+    Column("verification_run_id", Text, nullable=True),
+    Column("created_by", Text, nullable=True),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+)
+Index("healing_proposals_by_project", healing_proposals.c.project_id, healing_proposals.c.created_at)
+Index("healing_proposals_by_run", healing_proposals.c.run_id)

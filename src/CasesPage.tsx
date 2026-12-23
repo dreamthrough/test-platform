@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, ArrowUpRight, FileCode2, Globe2, LoaderCircle, Play, RefreshCw, Sparkles } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, FileCode2, Globe2, LoaderCircle, Play, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { Frame, Icon, Pills, Primary, SearchBox, Select, Stamp, Tag } from './reference/Layout'
 import {
   DetailEditor,
@@ -19,7 +19,7 @@ import { api } from './lib/api'
 import { canRunInEnvironment } from './lib/environment'
 import { formatDate } from './lib/formatDate'
 import { formatJson } from './lib/schemaForm'
-import type { CaseDraft, CasePriority, Endpoint, TestCase, TestEnvironment } from './types'
+import type { CaseAssertion, CaseAssertionType, CaseDraft, CasePriority, Endpoint, TestCase, TestEnvironment } from './types'
 
 const casePriorityLabels: Record<CasePriority, string> = {
   important: '重要',
@@ -211,10 +211,11 @@ export function CaseEditor({ item, endpoint, environments, activeEnvironment, ru
   const [request, setRequest] = useState(() => draftRequest(item))
   const [authOverride, setAuthOverride] = useState(item.authOverride || '')
   const [steps, setSteps] = useState(() => formatJson(item.steps || []))
+  const [assertions, setAssertions] = useState<CaseAssertion[]>(() => item.assertions || [])
   const [enabled, setEnabled] = useState(item.enabled)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const signature = JSON.stringify([name, category, priority, environmentId, method, path, expectedStatus, request, authOverride, steps, enabled])
+  const signature = JSON.stringify([name, category, priority, environmentId, method, path, expectedStatus, request, authOverride, steps, assertions, enabled])
   const [savedSignature, setSavedSignature] = useState(signature)
   const dirty = signature !== savedSignature
   const saveStatus = dirty ? '有未保存的修改' : '已保存版本'
@@ -231,6 +232,7 @@ export function CaseEditor({ item, endpoint, environments, activeEnvironment, ru
         name: name.trim(), category: category.trim(), priority, environmentId: environmentId || null, method: method.trim().toUpperCase(), path: path.trim(),
         expectedStatus: status, ...readRequest(request), authOverride: authOverride || null, enabled,
         steps: null,
+        assertions,
       }
       if (method === 'FLOW') {
         let parsedSteps: unknown
@@ -277,9 +279,143 @@ export function CaseEditor({ item, endpoint, environments, activeEnvironment, ru
             <EditorPriority value={priority} onChange={setPriority} />
           </div>
           {needsLogin && <p className="workbench-hint"><b>前置条件：已登录。</b> 执行时使用当前环境的令牌，缺少令牌时自动登录。</p>}
+          {method !== 'FLOW' && <CaseAssertionsEditor assertions={assertions} onChange={setAssertions} />}
         </>}
         variables={<VariableReferences names={variables} />} definition={<EditorEndpointDefinition endpoint={endpoint} />} />
     </div>
     <WorkbenchSaveBar label="保存修改" status={saveStatus} error={error} saving={busy} onSave={() => void submit()} />
   </div>
+}
+
+const ASSERTION_OPERATORS: Record<CaseAssertionType, Array<[string, string]>> = {
+  jsonpath: [
+    ['eq', '等于 (eq)'],
+    ['neq', '不等于 (neq)'],
+    ['contains', '包含 (contains)'],
+    ['exists', '存在 (exists)'],
+    ['not_exists', '不存在 (not_exists)'],
+    ['gt', '大于 (gt)'],
+    ['gte', '大于等于 (gte)'],
+    ['lt', '小于 (lt)'],
+    ['lte', '小于等于 (lte)'],
+    ['regex', '正则匹配 (regex)'],
+    ['type', '类型等于 (type)'],
+    ['len_gte', '长度 ≥ (len_gte)'],
+  ],
+  header: [
+    ['eq', '等于 (eq)'],
+    ['contains', '包含 (contains)'],
+    ['exists', '存在 (exists)'],
+    ['regex', '正则匹配 (regex)'],
+  ],
+  latency_ms: [
+    ['lte', '≤ 毫秒'],
+    ['lt', '< 毫秒'],
+  ],
+  schema: [['matches', '匹配 JSON Schema']],
+}
+
+function parseAssertionExpected(type: CaseAssertionType, raw: string): unknown {
+  if (type === 'latency_ms') return Number(raw) || 0
+  if (type === 'schema') {
+    try { return JSON.parse(raw) } catch { return raw }
+  }
+  const trimmed = raw.trim()
+  if (trimmed === 'true') return true
+  if (trimmed === 'false') return false
+  if (trimmed === 'null') return null
+  if (trimmed !== '' && !Number.isNaN(Number(trimmed)) && /^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed)
+  return raw
+}
+
+function CaseAssertionsEditor({ assertions, onChange }: { assertions: CaseAssertion[]; onChange: (next: CaseAssertion[]) => void }) {
+  const addAssertion = () => {
+    onChange([...assertions, { type: 'jsonpath', target: '$.code', operator: 'eq', expected: 0, description: '' }])
+  }
+  const updateAt = (index: number, patch: Partial<CaseAssertion>) => {
+    onChange(assertions.map((item, i) => (i === index ? { ...item, ...patch } : item)))
+  }
+  const switchType = (index: number, nextType: CaseAssertionType) => {
+    if (nextType === 'latency_ms') {
+      updateAt(index, { type: nextType, target: 'durationMs', operator: 'lte', expected: 1500 })
+    } else if (nextType === 'header') {
+      updateAt(index, { type: nextType, target: 'Content-Type', operator: 'contains', expected: 'application/json' })
+    } else if (nextType === 'schema') {
+      updateAt(index, { type: nextType, target: '$', operator: 'matches', expected: { type: 'object', required: [] } })
+    } else {
+      updateAt(index, { type: nextType, target: '$.data', operator: 'exists', expected: '' })
+    }
+  }
+  return (
+    <div className="form-field" style={{ marginTop: 12 }}>
+      <div className="row row--between" style={{ marginBottom: 6 }}>
+        <span><strong>自定义断言规则</strong>（JSONPath / 响应头 / 延迟 / JSON Schema · {assertions.length} 条）</span>
+        <button type="button" className="btn btn--sm" onClick={addAssertion}><Plus size={13} />添加断言</button>
+      </div>
+      {assertions.length ? (
+        <div className="stack-2">
+          {assertions.map((rule, index) => {
+            const ops = ASSERTION_OPERATORS[rule.type] || ASSERTION_OPERATORS.jsonpath
+            const needsExpected = !['exists', 'not_exists'].includes(rule.operator)
+            const expectedText = typeof rule.expected === 'object' && rule.expected !== null
+              ? JSON.stringify(rule.expected)
+              : rule.expected == null ? '' : String(rule.expected)
+            return (
+              <div key={index} className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <select
+                  aria-label="断言类型"
+                  value={rule.type}
+                  onChange={(e) => switchType(index, e.target.value as CaseAssertionType)}
+                  style={{ width: 120 }}
+                >
+                  <option value="jsonpath">JSONPath</option>
+                  <option value="header">响应头</option>
+                  <option value="latency_ms">响应耗时</option>
+                  <option value="schema">JSON Schema</option>
+                </select>
+                {rule.type !== 'latency_ms' && (
+                  <input
+                    aria-label="断言目标"
+                    className="mono"
+                    style={{ flex: 1, minWidth: 130 }}
+                    value={rule.target}
+                    placeholder={rule.type === 'header' ? 'Content-Type' : '$.data.id'}
+                    onChange={(e) => updateAt(index, { target: e.target.value })}
+                  />
+                )}
+                <select
+                  aria-label="断言运算符"
+                  value={rule.operator}
+                  onChange={(e) => updateAt(index, { operator: e.target.value })}
+                  style={{ width: 130 }}
+                >
+                  {ops.map(([val, label]) => <option key={val} value={val}>{label}</option>)}
+                </select>
+                {needsExpected && (
+                  <input
+                    aria-label="预期值"
+                    className="mono"
+                    style={{ flex: 1, minWidth: 130 }}
+                    value={expectedText}
+                    placeholder={rule.type === 'latency_ms' ? '1500' : rule.type === 'schema' ? '{"type":"object","required":["id"]}' : '预期值'}
+                    onChange={(e) => updateAt(index, { expected: parseAssertionExpected(rule.type, e.target.value) })}
+                  />
+                )}
+                <button
+                  type="button"
+                  className="icon-button small danger-icon"
+                  aria-label="删除断言"
+                  onClick={() => onChange(assertions.filter((_, i) => i !== index))}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        <span className="small muted">默认校验 HTTP 状态码与接口文档声明的业务码；可按需添加字段、响应头、耗时或 Schema 断言。</span>
+      )}
+    </div>
+  )
 }

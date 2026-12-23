@@ -144,6 +144,22 @@ export type EndpointResponse = {
 
 export type CasePriority = 'important' | 'high' | 'medium' | 'low'
 
+export type CaseAssertionType = 'jsonpath' | 'header' | 'latency_ms' | 'schema'
+
+export type CaseAssertion = {
+  type: CaseAssertionType
+  target: string
+  operator: string
+  expected: unknown
+  description?: string
+}
+
+export type AssertionResult = CaseAssertion & {
+  actual?: unknown
+  passed: boolean
+  message: string
+}
+
 export type TestCase = {
   verified?: boolean
   id: string
@@ -163,6 +179,7 @@ export type TestCase = {
   body?: unknown
   authOverride?: string | null
   steps?: Array<Record<string, unknown>> | null
+  assertions?: CaseAssertion[]
 }
 
 export type CaseDraft = {
@@ -338,6 +355,7 @@ export type RunResult = {
   responsePreview?: unknown
   steps?: RunResult[]
   evidence?: string[]
+  assertionResults?: AssertionResult[]
   recovery?: { policy: string; strategy?: string; outcome: 'passed' | 'failed'; attempts: RecoveryAttempt[]; selectionAttempts?: RecoveryAttempt[] }
 }
 
@@ -396,4 +414,55 @@ export type PlanTriggerRecord = {
   notifyError?: string | null
   createdAt: string
   run?: (PlanLastRun & { environmentName?: string }) | null
+}
+
+export type SpecDiffSummary = {
+  id: string
+  specId: number
+  previousSpecId?: number | null
+  title: string
+  sourceLabel: string
+  addedCount: number
+  removedCount: number
+  changedCount: number
+  breakingCount: number
+  impactedCaseCount: number
+  createdAt: string
+}
+
+export type SpecDiffDetail = SpecDiffSummary & {
+  diff: {
+    added: Array<{ method: string; path: string; summary: string }>
+    removed: Array<{ method: string; path: string; summary: string; breaking: boolean }>
+    changed: Array<{ method: string; path: string; summary: string; breaking: boolean; changes: string[] }>
+  }
+  impactedCases: Array<{
+    caseId: string
+    name: string
+    method: string
+    path: string
+    enabled: boolean
+    changeKind: 'removed' | 'changed' | string
+    breaking: boolean
+    reasons: string[]
+  }>
+}
+
+export type HealingProposal = {
+  id: string
+  projectId: string
+  runId: string
+  caseId: string
+  caseName: string
+  classification: 'stale_case' | 'service_bug' | 'env_issue' | string
+  confidence: 'high' | 'medium' | 'low' | string
+  summary: string
+  reasoning: string
+  patch: Record<string, unknown>
+  before: Record<string, unknown>
+  after: Record<string, unknown>
+  status: 'pending' | 'applied' | 'verified' | 'rejected' | string
+  verificationRunId?: string | null
+  createdAt: string
+  updatedAt: string
 }

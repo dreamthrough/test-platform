@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, ArrowUpRight, Braces, LockKeyhole, Play, TestTube2, Zap } from 'lucide-react'
-import { Frame, Icon, Method, Platform, Primary, Select, Stamp } from './reference/Layout'
+import { AlertTriangle, ArrowUpRight, Braces, GitCompareArrows, LockKeyhole, Play, TestTube2, Zap } from 'lucide-react'
+import { Empty, Frame, Icon, Method, Platform, Primary, Select, Stamp, Tag } from './reference/Layout'
 import { EndpointTryIt } from './EndpointTryIt'
 import { MethodPill, Modal } from './WorkbenchUI'
 import { api, jsonBody } from './lib/api'
@@ -18,7 +18,8 @@ import {
   schemaExample,
   schemaHint,
 } from './lib/schemaForm'
-import type { Endpoint, EndpointAuthScheme, EndpointResponse, PageKey, Schema, TestCase, TestEnvironment } from './types'
+import { formatDate } from './lib/formatDate'
+import type { Endpoint, EndpointAuthScheme, EndpointResponse, PageKey, Schema, SpecDiffDetail, SpecDiffSummary, TestCase, TestEnvironment } from './types'
 
 export type SpecSummary = {
   id: number
@@ -86,6 +87,7 @@ export function InterfacesPage({ endpoints, specs, activeEnvironment, loaded, re
 
   const { cases, notify } = useContext(Platform)
   const [creating, setCreating] = useState(false)
+  const [diffOpen, setDiffOpen] = useState(false)
   const [switching, setSwitching] = useState(false)
   const activate = async (id: string) => {
     if (!id) return
@@ -102,6 +104,7 @@ export function InterfacesPage({ endpoints, specs, activeEnvironment, loaded, re
         {!activeEnvironment && <option value="">请选择环境</option>}{environments.map((env) => <option key={env.id} value={env.id}>{env.name}</option>)}<option value="new">管理测试环境…</option>
       </Select></div>
       <button className="btn" onClick={onImport}><Icon name="upload" />导入接口文档</button>
+      <button className="btn" onClick={() => setDiffOpen(true)}><GitCompareArrows size={14} />变更 Diff</button>
       <button className="btn" disabled={refreshing} onClick={refresh}><Icon name="refresh" />刷新接口</button>
       <Primary onClick={() => setCreating(true)}>新建接口</Primary>
     </div>
@@ -138,7 +141,135 @@ export function InterfacesPage({ endpoints, specs, activeEnvironment, loaded, re
     {selected && <Modal title="接口详情" subtitle={selected.summary} variant="endpoint-info" onClose={() => setSelectedId(null)}><EndpointDetail endpoint={selected} activeEnvironment={activeEnvironment} onGenerate={() => { setSelectedId(null); onGenerateSingle(selected) }} onPage={(page) => { if (page === 'cases') location.hash = '/cases?endpoint=' + encodeURIComponent(selected.id); else onPage(page) }} /></Modal>}
     {trialEndpoint && <EndpointTrialDialog endpoint={trialEndpoint} activeEnvironment={activeEnvironment} onClose={() => setTrialEndpoint(null)} onPage={onPage} />}
     {creating && <NewEndpoint endpoints={endpoints} close={() => setCreating(false)} done={async () => { setCreating(false); await onRefresh(); notify('已新建接口') }} />}
+    {diffOpen && <SpecDiffModal onClose={() => setDiffOpen(false)} onRunImpacted={(ids) => { setDiffOpen(false); void onRun(ids) }} busy={busy} />}
   </Frame>
+}
+
+function SpecDiffModal({ onClose, onRunImpacted, busy }: { onClose: () => void; onRunImpacted: (ids: string[]) => void; busy: boolean }) {
+  const [diffs, setDiffs] = useState<SpecDiffSummary[]>([])
+  const [selectedId, setSelectedId] = useState('')
+  const [detail, setDetail] = useState<SpecDiffDetail | null>(null)
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    setLoading(true)
+    void api<{ items: SpecDiffSummary[] }>('/specs/diffs?limit=30')
+      .then(({ items }) => {
+        setDiffs(items)
+        if (items[0]) setSelectedId(items[0].id)
+      })
+      .finally(() => setLoading(false))
+  }, [])
+
+  useEffect(() => {
+    if (!selectedId) { setDetail(null); return }
+    void api<SpecDiffDetail>(`/specs/diffs/${selectedId}`).then(setDetail).catch(() => setDetail(null))
+  }, [selectedId])
+
+  const runnableImpacted = (detail?.impactedCases || []).filter((item) => item.enabled).map((item) => item.caseId)
+
+  return (
+    <Modal title="OpenAPI 接口变更 Diff 与影响分析" subtitle="每次导入或 CI 同步新版接口文档时自动生成变更记录与受影响用例清单。" onClose={onClose} variant="endpoint-info">
+      {loading ? (
+        <Empty>正在读取变更记录…</Empty>
+      ) : !diffs.length ? (
+        <Empty>暂无变更记录。导入或 CI 同步同名接口文档的新版本后，此处将自动展示新增、变更、移除接口与受影响用例。</Empty>
+      ) : (
+        <div className="split">
+          <div className="card">
+            <div className="card__head"><div className="card__title">变更历史 ({diffs.length})</div></div>
+            <ul className="list">
+              {diffs.map((item) => (
+                <li
+                  key={item.id}
+                  className={item.id === selectedId ? 'clickable is-active' : 'clickable'}
+                  onClick={() => setSelectedId(item.id)}
+                >
+                  <span className="t">
+                    <strong>{item.title}</strong>
+                    <span>
+                      +{item.addedCount} / ~{item.changedCount} / -{item.removedCount}
+                      {item.breakingCount > 0 ? ` · ${item.breakingCount} 项破坏性` : ''} · 影响 {item.impactedCaseCount} 条用例 · {formatDate(item.createdAt)}
+                    </span>
+                  </span>
+                  {item.breakingCount > 0 && <Tag value="破坏性" />}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="stack-4">
+            {detail ? (
+              <>
+                <div className="card">
+                  <div className="card__head">
+                    <div className="card__title">{detail.title} · 变更明细</div>
+                    <span className="small muted">{detail.sourceLabel}</span>
+                  </div>
+                  <div className="card__body stack-2">
+                    {detail.diff.removed.map((ep) => (
+                      <div key={`rm-${ep.method}-${ep.path}`} className="row" style={{ gap: 8 }}>
+                        <Tag value="移除" />
+                        <MethodPill method={ep.method} />
+                        <code>{ep.path}</code>
+                        <span className="small muted">{ep.summary}</span>
+                      </div>
+                    ))}
+                    {detail.diff.changed.map((ep) => (
+                      <div key={`ch-${ep.method}-${ep.path}`} className="stack-1" style={{ borderBottom: '1px solid var(--border, #eee)', paddingBottom: 8 }}>
+                        <div className="row" style={{ gap: 8 }}>
+                          <Tag value={ep.breaking ? '破坏性变更' : '变更'} />
+                          <MethodPill method={ep.method} />
+                          <code>{ep.path}</code>
+                        </div>
+                        <ul className="small muted" style={{ margin: '4px 0 0 20px' }}>
+                          {ep.changes.map((line, i) => <li key={i}>{line}</li>)}
+                        </ul>
+                      </div>
+                    ))}
+                    {detail.diff.added.map((ep) => (
+                      <div key={`add-${ep.method}-${ep.path}`} className="row" style={{ gap: 8 }}>
+                        <Tag value="新增" />
+                        <MethodPill method={ep.method} />
+                        <code>{ep.path}</code>
+                        <span className="small muted">{ep.summary}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="card">
+                  <div className="card__head">
+                    <div className="card__title">受影响用例 ({detail.impactedCases.length})</div>
+                    {runnableImpacted.length > 0 && (
+                      <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => onRunImpacted(runnableImpacted)}>
+                        <Play size={12} />回归受影响用例 ({runnableImpacted.length})
+                      </button>
+                    )}
+                  </div>
+                  {detail.impactedCases.length ? (
+                    <ul className="list">
+                      {detail.impactedCases.map((item) => (
+                        <li key={item.caseId}>
+                          <span className="t">
+                            <strong>{item.name}</strong>
+                            <span>{item.method} {item.path} · {item.reasons.join('；')}</span>
+                          </span>
+                          <Tag value={item.breaking ? '需核对' : '已关联'} />
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <Empty>本次接口变更未影响已有测试用例</Empty>
+                  )}
+                </div>
+              </>
+            ) : (
+              <Empty>选择左侧变更记录查看详情</Empty>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
+  )
 }
 
 function NewEndpoint({ endpoints, close, done }: { endpoints: Endpoint[]; close: () => void; done: () => Promise<void> }) {

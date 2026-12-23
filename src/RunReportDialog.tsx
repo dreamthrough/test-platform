@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowDownToLine, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, ExternalLink, LoaderCircle, ShieldCheck, Sparkles, X } from 'lucide-react'
+import { AlertTriangle, ArrowDownToLine, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, ExternalLink, LoaderCircle, ShieldCheck, Sparkles, Wrench, X } from 'lucide-react'
 import { MethodPill } from './WorkbenchUI'
-import { api, ApiError, withProjectQuery } from './lib/api'
+import { api, ApiError, jsonBody, withProjectQuery } from './lib/api'
 import { formatDate } from './lib/formatDate'
 import { runStatusText } from './lib/reports'
-import type { RecoveryAttempt, RunRecord, RunResult, RunSummary } from './types'
+import type { HealingProposal, RecoveryAttempt, RunRecord, RunResult, RunSummary } from './types'
 import './run-report.css'
 
 const PAGE_SIZE = 20
@@ -39,6 +39,10 @@ export function RunReportDialog({ run, onClose }: { run: RunSummary | RunRecord 
   const [page, setPage] = useState(0)
   const [view, setView] = useState<ReportView>(() => 'status' in run && run.allureUrl ? 'allure' : 'details')
   const [manualView, setManualView] = useState(false)
+  const [proposals, setProposals] = useState<HealingProposal[]>([])
+  const [diagnosing, setDiagnosing] = useState(false)
+  const [healingBusyId, setHealingBusyId] = useState('')
+  const [healingMessage, setHealingMessage] = useState('')
   const providedReport = 'results' in run ? run : undefined
   const report = loadedReport ?? providedReport
   const summary = report ?? ('status' in run ? run : undefined)
@@ -90,6 +94,62 @@ export function RunReportDialog({ run, onClose }: { run: RunSummary | RunRecord 
     return () => { active = false; controller.abort(); window.clearTimeout(timer) }
   }, [run.id, attempt])
 
+  useEffect(() => {
+    if (!summary || pending || !summary.failCount) return
+    void api<{ items: HealingProposal[] }>(`/healing/proposals?runId=${encodeURIComponent(run.id)}`)
+      .then(({ items }) => setProposals(items))
+      .catch(() => undefined)
+  }, [run.id, pending, summary?.failCount])
+
+  const runDiagnosis = async () => {
+    setDiagnosing(true)
+    setHealingMessage('')
+    try {
+      const data = await api<{ items: HealingProposal[] }>(`/runs/${run.id}/diagnose`, jsonBody({}))
+      setProposals(data.items)
+      setManualView(true)
+      setView('details')
+      if (!data.items.length) setHealingMessage('未发现可诊断的失败用例')
+    } catch (error) {
+      setHealingMessage(error instanceof Error ? error.message : '诊断失败')
+    } finally {
+      setDiagnosing(false)
+    }
+  }
+
+  const applyHealing = async (proposal: HealingProposal) => {
+    setHealingBusyId(proposal.id)
+    setHealingMessage('')
+    try {
+      const res = await api<{ proposal: HealingProposal; verificationRun?: RunRecord | null }>(
+        `/healing/proposals/${proposal.id}/apply`,
+        jsonBody({ runVerification: true }),
+      )
+      setProposals((items) => items.map((item) => (item.id === proposal.id ? res.proposal : item)))
+      setHealingMessage(
+        res.verificationRun
+          ? `已应用修复补丁并启动复测（#${res.verificationRun.id}）`
+          : '已应用修复补丁到测试用例',
+      )
+    } catch (error) {
+      setHealingMessage(error instanceof Error ? error.message : '应用修复失败')
+    } finally {
+      setHealingBusyId('')
+    }
+  }
+
+  const rejectHealing = async (proposal: HealingProposal) => {
+    setHealingBusyId(proposal.id)
+    try {
+      const updated = await api<HealingProposal>(`/healing/proposals/${proposal.id}/reject`, jsonBody({}))
+      setProposals((items) => items.map((item) => (item.id === proposal.id ? updated : item)))
+    } catch (error) {
+      setHealingMessage(error instanceof Error ? error.message : '操作失败')
+    } finally {
+      setHealingBusyId('')
+    }
+  }
+
   const showPage = (next: number) => {
     setPage(next)
     resultsScroll.current?.scrollTo({ top: 0 })
@@ -112,6 +172,12 @@ export function RunReportDialog({ run, onClose }: { run: RunSummary | RunRecord 
           </div>
         </div>
         <div className="report-header-actions">
+          {summary && !pending && summary.failCount > 0 && (
+            <button type="button" className="button-secondary" disabled={diagnosing} onClick={() => void runDiagnosis()}>
+              {diagnosing ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : <Wrench size={14} aria-hidden="true" />}
+              {diagnosing ? '正在诊断…' : '失败诊断与自愈'}
+            </button>
+          )}
           {summary?.allureUrl && <a className="button-secondary report-allure-link" href={withProjectQuery(summary.allureUrl)} target="_blank" rel="noreferrer" aria-label="在新窗口打开 Allure 报告" title="在新窗口打开 Allure 报告">
             <ExternalLink size={15} aria-hidden="true" />打开 Allure
           </a>}
@@ -143,6 +209,60 @@ export function RunReportDialog({ run, onClose }: { run: RunSummary | RunRecord 
               <div><dt>跳过</dt><dd>{summary.skippedCount}</dd></div>
             </dl>}
             {summary && !allureReady && <AllureNotice summary={summary} pending={pending} />}
+            {(healingMessage || proposals.length > 0) && (
+              <div className="report-diagnostics" style={{ margin: '0 0 12px 0' }}>
+                <div className="row row--between">
+                  <b>失败诊断与自愈建议（{proposals.length} 条）</b>
+                  {healingMessage && <span className="small">{healingMessage}</span>}
+                </div>
+                {proposals.map((item) => {
+                  const hasPatch = Object.keys(item.patch || {}).length > 0
+                  const classLabel = item.classification === 'stale_case' ? '用例契约过期' : item.classification === 'env_issue' ? '环境/凭据问题' : '疑似服务 Bug'
+                  const statusLabel = item.status === 'verified' ? '已复测通过' : item.status === 'applied' ? '已应用修复' : item.status === 'rejected' ? '已忽略' : '待处理'
+                  return (
+                    <div key={item.id} style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border, #e5e7eb)' }}>
+                      <div className="row row--between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        <span><strong>{item.caseName}</strong> · <code>{classLabel}</code> · <span className="small muted">{statusLabel}</span></span>
+                        <div className="row" style={{ gap: 6 }}>
+                          {hasPatch && item.status === 'pending' && (
+                            <button
+                              type="button"
+                              className="button-primary"
+                              disabled={healingBusyId === item.id}
+                              onClick={() => void applyHealing(item)}
+                            >
+                              应用修复并复测
+                            </button>
+                          )}
+                          {item.status === 'pending' && (
+                            <button
+                              type="button"
+                              className="button-secondary"
+                              disabled={healingBusyId === item.id}
+                              onClick={() => void rejectHealing(item)}
+                            >
+                              忽略
+                            </button>
+                          )}
+                          {item.verificationRunId && (
+                            <a className="btn--link small" href={`#/report-detail/${item.verificationRunId}`}>
+                              查看复测 #{item.verificationRunId}
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                      <p style={{ margin: '4px 0' }}>{item.summary}</p>
+                      {item.reasoning && <p className="small muted" style={{ margin: '2px 0' }}>{item.reasoning}</p>}
+                      {hasPatch && (
+                        <pre className="mono small" style={{ margin: '6px 0 0', padding: 8, borderRadius: 6, background: 'rgba(0,0,0,0.04)', overflow: 'auto' }}>
+                          {JSON.stringify(item.patch, null, 2)}
+                        </pre>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
             <div className="report-result-bar">
               <h3 id="report-results-title">用例执行结果 {report && <span>{visible.length} 条</span>}</h3>
               <div className="report-filters" role="group" aria-label="结果筛选">
@@ -290,6 +410,20 @@ function ResultDetails({ result }: { result: RunResult }) {
         {fieldErrors.map(({ field, message: fieldMessage }, index) => <li key={index}><code>{field}</code>：{fieldMessage}</li>)}
       </ul>}
     </div>}
+    {!!result.assertionResults?.length && (
+      <div className="report-diagnostics">
+        <b>自定义断言结果（{result.assertionResults.filter((a) => a.passed).length}/{result.assertionResults.length} 通过）</b>
+        <ul>
+          {result.assertionResults.map((a, idx) => (
+            <li key={idx}>
+              <span>{a.passed ? '✓' : '✗'} [{a.type}] <code>{a.target}</code> {a.operator}</span>
+              {' — '}
+              <span>{a.message}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    )}
     {!!result.evidence?.length && <div className="report-diagnostics report-evidence"><b>造数与筛选依据</b><ul>{result.evidence.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
     {responsePreview !== undefined && <ResponsePreview value={responsePreview} />}
   </>

@@ -304,6 +304,7 @@ def ensure_schema(engine: Engine) -> None:
             "project_id": "TEXT NOT NULL DEFAULT 'default'",
             "position": "INTEGER NOT NULL DEFAULT 0",
             "steps_json": "TEXT",
+            "assertions_json": "TEXT NOT NULL DEFAULT '[]'",
             "endpoint_ids_json": "TEXT",
         },
         "cases": {
@@ -313,6 +314,7 @@ def ensure_schema(engine: Engine) -> None:
             "auth_override": "TEXT",
             "request_definition_json": "TEXT",
             "steps_json": "TEXT",
+            "assertions_json": "TEXT NOT NULL DEFAULT '[]'",
             "environment_id": "TEXT",
             "updated_at": "TEXT",
         },

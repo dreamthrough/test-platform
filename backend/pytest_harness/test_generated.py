@@ -8,6 +8,7 @@ import pytest
 import requests
 
 from backend.environment_login import TOKEN_VARIABLE, bearer_token, direct_test_session, needs_environment_token, response_access_token
+from backend.pytest_harness.assertions import evaluate_assertions
 from backend.pytest_harness.diagnostics import (
     MissingFieldsError, deferred_auth_fields, is_empty, missing_request_fields, needs_required_check,
     redact_text, response_business_code, response_diagnostics,
@@ -240,6 +241,13 @@ def run_flow(case, session, base_url, auth, variables, secrets):
                 if missing:
                     detail["missingFields"] = [redact_text(field, request_secrets) for field in missing]
                 matched, actual_code, messages = response_assertions(response, expected, expected_codes)
+                step_assertions = step.get("assertions") or []
+                if step_assertions:
+                    a_ok, a_results, a_messages = evaluate_assertions(response, duration, step_assertions)
+                    detail["assertionResults"] = safe_preview(a_results, [*request_secrets, *secrets])
+                    if not a_ok:
+                        matched = False
+                        messages.extend(a_messages)
                 access_token = response_access_token(response)
                 if access_token:
                     secrets.append(access_token)
@@ -323,9 +331,19 @@ def test_generated_case(case, request):
         preview = response_preview(response, secrets)
         expected_codes = case.get("expectedBusinessCodes") or []
         matched, actual_code, messages = response_assertions(response, case["expectedStatus"], expected_codes)
+        case_assertions = case.get("assertions") or []
+        assertion_results = None
+        if case_assertions:
+            a_ok, a_results, a_messages = evaluate_assertions(response, duration, case_assertions)
+            assertion_results = safe_preview(a_results, secrets)
+            if not a_ok:
+                matched = False
+                messages.extend(a_messages)
         request.node._api_result = {"id": case.get("id"), "name": case["name"], "method": case["method"], "path": redact_text(path, secrets),
                                     "expectedStatus": int(case["expectedStatus"]), "actualStatus": response.status_code,
                                     "durationMs": duration, "responsePreview": preview}
+        if assertion_results is not None:
+            request.node._api_result["assertionResults"] = assertion_results
         if expected_codes:
             request.node._api_result["expectedBusinessCodes"] = expected_codes
         if actual_code is not None:

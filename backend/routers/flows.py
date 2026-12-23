@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 
 from ..runtime import rt
+from ..pytest_harness.assertions import validate_assertions_payload
 from ..pytest_harness.variables import VARIABLE_NAME, request_variable_names
 from ..security import AuthContext, require_project
 from ..services.openapi import decode_endpoint, positive_status, resolved_params, sample_value
@@ -71,6 +72,7 @@ class FlowStep(BaseModel):
     captures: list[ResponseCapture] = Field(default_factory=list)
     shopAction: ShopAction | None = None
     expectedBusinessCodes: list[int | str] | None = None
+    assertions: list[dict[str, Any]] | None = None
 
 
 def step_from_endpoint(endpoint):
@@ -148,6 +150,11 @@ def validate_flow_steps(steps):
             if not capture.pointer.startswith("/") or re.search(r"~(?![01])", capture.pointer):
                 raise HTTPException(400, f"第 {index} 步的响应路径应为 JSON Pointer，例如 /data/id")
             names.add(capture.name)
+        if step.assertions is not None:
+            try:
+                step.assertions = validate_assertions_payload(step.assertions)
+            except ValueError as exc:
+                raise HTTPException(400, f"第 {index} 步断言无效：{exc}") from None
         output.append(step.model_dump(exclude_none=True))
     if any(step.get("shopAction") for step in output):
         validate_order_steps(output)

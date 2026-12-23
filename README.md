@@ -42,7 +42,11 @@ docker compose up -d --build
 2. 在「团队与项目」创建项目空间、分配 `Owner / QA / Dev / Viewer` 成员权限并签发项目级 CI API 令牌（`pat_...`）。
 3. 在「测试环境」与「接入 AI」配置服务端加密托管的认证凭据、敏感变量和团队默认模型（只写不回显明文）。
 4. 在「执行计划」配置服务端共享计划：支持 5 段 Cron 表达式 + 时区定时回归、并发保护（`skip` / `queue`）、质量门禁通过率阈值、飞书/企微/钉钉/通用 Webhook 加密告警，以及一键复制 GitLab CI / GitHub Actions / curl 门禁脚本（`POST /api/ci/plans/{plan_id}/trigger`、`GET /api/ci/runs/{run_id}`、`POST /api/ci/specs/sync`）。
-5. 如需将本地历史 `.local/agent.sqlite3` 迁移至 PostgreSQL，运行：
+5. 进阶测试引擎与自愈闭环（M3）：
+   - **通用断言引擎**：用例与业务流步骤支持配置 JSONPath、响应头、耗时阈值（`latency_ms`）和 JSON Schema 断言。
+   - **OpenAPI 变更 Diff**：每次导入或 CI 同步新版文档时自动记录新增/变更/移除与破坏性变更，并定位受影响用例支持一键回归（`GET /api/specs/diffs`）。
+   - **失败诊断与自愈复测**：对失败报告一键诊断区分「用例契约过期 / 疑似服务 Bug / 环境凭据问题」，生成补丁 Diff 后可人工审批应用并自动触发复测（`POST /api/runs/{run_id}/diagnose`、`POST /api/healing/proposals/{id}/apply`）。
+6. 如需将本地历史 `.local/agent.sqlite3` 迁移至 PostgreSQL，运行：
 
 ```bash
 .venv/bin/python scripts/migrate_sqlite_to_pg.py --target-url "postgresql://interface_test:<password>@127.0.0.1:5432/interface_test"
