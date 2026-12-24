@@ -2,23 +2,31 @@
 from __future__ import annotations
 
 import json
+import queue
 import re
+import threading
 import uuid
+from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..runtime import rt
 from ..ai_connection import AiConnection
+from ..project_memory import load_project_memories
 from ..pytest_harness.assertions import validate_assertions_payload
 from ..security import AuthContext, require_project
+from ..services.dependencies import extract_response_fields
 from ..services.execution import request_contract
 from ..services.openapi import (
-    NO_SAMPLE, build_cases, case_for, decode_endpoint, positive_status,
+    NO_SAMPLE, build_cases, case_for, decode_endpoint, documented_error_scenarios, positive_status,
+    response_business_codes, sample_value,
 )
 from .flows import validate_flow_steps
 from .providers import resolve_ai_connection
+from .workspace_state import format_spec_rules_for_prompt, load_project_spec_rules
 
 router = APIRouter()
 
@@ -227,10 +235,11 @@ def select_generation_endpoints(
     *,
     planning=None,
     project_id: str = "default",
+    on_progress: Callable[[int, str, str], None] | None = None,
 ) -> list[str]:
     with rt.db() as connection:
         rows = connection.execute(
-            """SELECT e.id, e.spec_id, e.method, e.path, e.summary, e.operation_id, e.tags_json, s.title
+            """SELECT e.id, e.spec_id, e.method, e.path, e.summary, e.operation_id, e.tags_json, s.title, s.source_type
             FROM endpoints AS e LEFT JOIN specs AS s ON s.id=e.spec_id
             WHERE e.project_id=?
             ORDER BY e.path, e.method, e.id""",
@@ -238,10 +247,13 @@ def select_generation_endpoints(
         ).fetchall()
     if not rows:
         raise HTTPException(404, "项目还没有接口，请先导入接口文档")
-    catalog = [{"id": row["id"], **({'specId': row['spec_id']} if planning is not None else {}),
-                "method": row["method"], "path": row["path"], "summary": row["summary"][:250],
-                "operationId": row["operation_id"], "tags": json.loads(row["tags_json"]), "source": row["title"]}
-               for row in rows]
+
+    def build_catalog(source_rows):
+        return [{"id": row["id"], **({'specId': row['spec_id']} if planning is not None else {}),
+                 "method": row["method"], "path": row["path"], "summary": row["summary"][:250],
+                 "operationId": row["operation_id"], "tags": json.loads(row["tags_json"]), "source": row["title"]}
+                for row in source_rows]
+
     invalid_message = "模型未返回有效的接口匹配结果，请重试或手动选择接口"
     schema = {"endpointIds": ["原样使用接口目录中的 id；无明确匹配时返回空数组"]}
     if planning is not None:
@@ -249,19 +261,40 @@ def select_generation_endpoints(
         schema['orderFlow'] = ('普通独立用例为 null。需要真实商品、加购、创建并验证待支付订单时返回 '
             '{"products":不同商品数(默认1),"quantity":每种数量(默认1),"cancelAfterCheck":是否明确要求验后取消}。'
             '选择同一商城文档的接口，包含 POST /api/orders。未支持的额外业务条件、不同商品数量不相同、支付或负向流程返回 {"unsupported":true}。')
-    result = generation_response(config, {
-        "stage": "selectEndpoints",
-        "instructions": prompt,
-        "endpointCatalog": catalog,
-        "maxEndpoints": AI_ENDPOINT_SELECTION_LIMIT,
-        "outputSchema": schema,
-        "userContext": user_context,
-    }, invalid_message)
-    proposed = result.get("endpointIds")
-    if not isinstance(proposed, list):
-        raise ValueError(invalid_message)
-    existing = {row["id"] for row in rows}
-    matched = list(dict.fromkeys(item for item in proposed if isinstance(item, str) and item in existing))
+
+    def run_selection(source_rows):
+        res = generation_response(config, {
+            "stage": "selectEndpoints",
+            "instructions": prompt,
+            "endpointCatalog": build_catalog(source_rows),
+            "maxEndpoints": AI_ENDPOINT_SELECTION_LIMIT,
+            "outputSchema": schema,
+            "userContext": user_context,
+        }, invalid_message)
+        proposed_ids = res.get("endpointIds")
+        if not isinstance(proposed_ids, list):
+            raise ValueError(invalid_message)
+        valid_ids = {row["id"] for row in source_rows}
+        return res, list(dict.fromkeys(item for item in proposed_ids if isinstance(item, str) and item in valid_ids))
+
+    if on_progress:
+        on_progress(22, "select_endpoints", f"正在调用 AI 从 {len(rows)} 个接口目录中匹配目标接口…")
+    result, matched = run_selection(rows)
+    non_sample_rows = [row for row in rows if row["source_type"] != "sample"]
+    has_sample_and_real = bool(non_sample_rows) and len(non_sample_rows) < len(rows)
+    if not matched and has_sample_and_real:
+        if on_progress:
+            on_progress(38, "select_endpoints_retry", f"存在演示文档同名接口，正在基于 {len(non_sample_rows)} 个真实导入接口重新匹配…")
+        # Retry once against real imported endpoints only when demo sample specs caused ambiguity.
+        result, matched = run_selection(non_sample_rows)
+    if matched and has_sample_and_real:
+        # Prefer real imported endpoints over colliding demo sample endpoints with identical method+path.
+        row_by_id = {row["id"]: row for row in rows}
+        real_keys = {(row_by_id[eid]["method"], row_by_id[eid]["path"]) for eid in matched if row_by_id[eid]["source_type"] != "sample"}
+        matched = [
+            eid for eid in matched
+            if row_by_id[eid]["source_type"] != "sample" or (row_by_id[eid]["method"], row_by_id[eid]["path"]) not in real_keys
+        ]
     if not matched:
         raise HTTPException(422, "没有找到与需求明确匹配的接口，请补充模块、操作或接口路径，也可以手动选择接口")
     if len(matched) > AI_ENDPOINT_SELECTION_LIMIT and not (planning is not None and result.get('orderFlow')):
@@ -274,18 +307,359 @@ def select_generation_endpoints(
     return matched
 
 
+_INTENT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("nonexistent", re.compile(r"不存在|未注册|已删除|not.?exist|nonexistent|unknown.?user", re.I)),
+    ("wrong_password", re.compile(r"密码错误|错误密码|口令错误|wrong.?pass|invalid.?pass", re.I)),
+    ("disabled", re.compile(r"禁用|停用|status\s*=\s*0|disabled", re.I)),
+    ("locked", re.compile(r"锁定|冻结|locked", re.I)),
+    ("invalid_json", re.compile(r"json.{0,6}(?:语法|格式|非法|无效)|(?:非法|无效).{0,6}json|malformed.?json", re.I)),
+    ("multipart", re.compile(r"multipart|解析请求体|parsing the body|损坏", re.I)),
+    ("server_error", re.compile(r"服务器内部错误|内部异常|故障注入|10051|500", re.I)),
+    ("extra_field", re.compile(r"额外字段|未知字段|多余字段|unexpected|extra.?field", re.I)),
+    ("default_positive", re.compile(r"合法|正常|正向|成功", re.I)),
+]
+
+
+def _dedup_shape(value: Any) -> Any:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int):
+        if value == 0:
+            return "zero"
+        return "neg_int" if value < 0 else "int"
+    if isinstance(value, float):
+        if value == 0:
+            return "zero"
+        return "neg_float" if value < 0 else "float"
+    if isinstance(value, str):
+        if value == "":
+            return "empty_str"
+        if not value.strip():
+            return "blank_str"
+        trimmed = value.strip()
+        if trimmed.startswith("${") and trimmed.endswith("}") and trimmed.count("${") == 1:
+            return f"var:{trimmed}"
+        if len(value) > 100:
+            return "long_str"
+        return "str"
+    if isinstance(value, list):
+        if not value:
+            return "empty_list"
+        return ["list", _dedup_shape(value[0])]
+    if isinstance(value, dict):
+        return {str(k): _dedup_shape(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
+    return type(value).__name__
+
+
+def _headers_shape(headers: Any) -> dict[str, str]:
+    if not isinstance(headers, dict):
+        return {}
+    result: dict[str, str] = {}
+    for k, v in sorted(headers.items(), key=lambda kv: str(kv[0]).lower()):
+        lk = str(k).lower().strip()
+        val = "" if v is None else str(v).strip()
+        if lk == "content-type":
+            result[lk] = val.split(";", 1)[0].strip().lower()
+        else:
+            result[lk] = "empty" if not val else "nonempty"
+    return result
+
+
+def _assertions_code_signature(assertions: Any) -> tuple[tuple[str, str, str], ...]:
+    if not isinstance(assertions, list):
+        return ()
+    sig: list[tuple[str, str, str]] = []
+    for item in assertions:
+        if not isinstance(item, dict) or item.get("type") != "jsonpath":
+            continue
+        path = str(item.get("target") or item.get("path") or "").strip()
+        if path in {"$.code", "$.errCode", "$.errorCode", "$.data.errors"}:
+            sig.append((path, str(item.get("operator") or ""), str(item.get("expected", ""))))
+    return tuple(sorted(set(sig)))
+
+
+def _scenario_intent_tags(name: str, body: Any) -> set[str]:
+    text = str(name or "")
+    tags = {tag for tag, pattern in _INTENT_PATTERNS if pattern.search(text)}
+    if isinstance(body, dict):
+        for key, val in body.items():
+            if isinstance(val, str):
+                lower_val = val.lower()
+                if "nonexist" in lower_val or "not_exist" in lower_val:
+                    tags.add("nonexistent")
+                if "wrong" in lower_val and "pass" in key.lower():
+                    tags.add("wrong_password")
+                if "disabled" in lower_val:
+                    tags.add("disabled")
+                if "locked" in lower_val:
+                    tags.add("locked")
+    return tags
+
+
+def _normalize_case_name(name: str) -> str:
+    cleaned = re.sub(r"[\s\-—–·•:：,，。；;()（）\[\]【】\"'`]+", "", str(name or "").lower())
+    return cleaned
+
+
+def _name_overlap_ratio(a: str, b: str) -> float:
+    na, nb = _normalize_case_name(a), _normalize_case_name(b)
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    if na in nb or nb in na:
+        return min(len(na), len(nb)) / max(len(na), len(nb))
+    set_a, set_b = set(na), set(nb)
+    return len(set_a & set_b) / max(len(set_a | set_b), 1)
+
+
+def _case_dedup_profile(case: dict[str, Any]) -> dict[str, Any]:
+    body = case.get("body")
+    headers = case.get("headers") if isinstance(case.get("headers"), dict) else {}
+    query = case.get("query") if isinstance(case.get("query"), dict) else {}
+    path_values = case.get("pathValues") if isinstance(case.get("pathValues"), dict) else {}
+    assertions = case.get("assertions") if isinstance(case.get("assertions"), list) else []
+    return {
+        "route": (
+            str(case.get("method") or "").upper(),
+            str(case.get("path") or ""),
+            str(case.get("category") or ""),
+            int(case.get("expectedStatus") or 0),
+            case.get("authOverride") or "",
+        ),
+        "headersShape": json.dumps(_headers_shape(headers), sort_keys=True, ensure_ascii=False),
+        "queryShape": json.dumps(_dedup_shape(query), sort_keys=True, ensure_ascii=False),
+        "pathShape": json.dumps(_dedup_shape(path_values), sort_keys=True, ensure_ascii=False),
+        "bodyShape": json.dumps(_dedup_shape(body), sort_keys=True, ensure_ascii=False),
+        "codeSig": _assertions_code_signature(assertions),
+        "tags": _scenario_intent_tags(str(case.get("name") or ""), body),
+        "name": str(case.get("name") or ""),
+        "normName": _normalize_case_name(str(case.get("name") or "")),
+    }
+
+
+def _is_duplicate_case(candidate: dict[str, Any], existing: dict[str, Any]) -> bool:
+    # Same endpoint + HTTP status + explicit business code (e.g. 401 code=10011 in 权限校验 vs 异常处理)
+    # should not be duplicated across categories when request inputs are identical.
+    if (
+        candidate["route"][0] == existing["route"][0]
+        and candidate["route"][1] == existing["route"][1]
+        and candidate["route"][3] == existing["route"][3]
+        and candidate["route"][2] != existing["route"][2]
+        and candidate["codeSig"]
+        and candidate["codeSig"] == existing["codeSig"]
+        and candidate["headersShape"] == existing["headersShape"]
+        and candidate["queryShape"] == existing["queryShape"]
+        and candidate["pathShape"] == existing["pathShape"]
+        and candidate["bodyShape"] == existing["bodyShape"]
+    ):
+        return True
+    if candidate["route"] != existing["route"]:
+        return False
+    if (
+        candidate["headersShape"] != existing["headersShape"]
+        or candidate["queryShape"] != existing["queryShape"]
+        or candidate["pathShape"] != existing["pathShape"]
+        or candidate["bodyShape"] != existing["bodyShape"]
+    ):
+        return False
+    # If both specify explicit business code assertions and they differ (e.g. 20004 vs 20005), keep both.
+    if candidate["codeSig"] and existing["codeSig"] and candidate["codeSig"] != existing["codeSig"]:
+        return False
+    if candidate["normName"] and candidate["normName"] == existing["normName"]:
+        return True
+
+    category = candidate["route"][2]
+    specific_tags_c = candidate["tags"] - {"default_positive"}
+    specific_tags_e = existing["tags"] - {"default_positive"}
+    if specific_tags_c and specific_tags_e and specific_tags_c != specific_tags_e:
+        return False
+
+    if category in {"参数校验", "权限校验"}:
+        return True
+    if category == "异常处理":
+        if specific_tags_c and specific_tags_c == specific_tags_e:
+            return True
+        if specific_tags_c == specific_tags_e and candidate["codeSig"] and candidate["codeSig"] == existing["codeSig"]:
+            return True
+        if not specific_tags_c and not specific_tags_e:
+            return _name_overlap_ratio(candidate["name"], existing["name"]) >= 0.55
+        return False
+    if category == "正向场景":
+        if specific_tags_c or specific_tags_e:
+            return specific_tags_c == specific_tags_e and _name_overlap_ratio(candidate["name"], existing["name"]) >= 0.5
+        if "default_positive" in candidate["tags"] and "default_positive" in existing["tags"]:
+            return True
+        return _name_overlap_ratio(candidate["name"], existing["name"]) >= 0.65
+    return False
+
+
+def deduplicate_generated_cases(
+    generated: list[dict[str, Any]],
+    existing_cases: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Filter out cases that duplicate existing DB cases or earlier cases in the same batch."""
+    seen_profiles = [_case_dedup_profile(item) for item in (existing_cases or [])]
+    kept: list[dict[str, Any]] = []
+    skipped = 0
+    for item in generated:
+        profile = _case_dedup_profile(item)
+        if any(_is_duplicate_case(profile, existing) for existing in seen_profiles):
+            skipped += 1
+            continue
+        seen_profiles.append(profile)
+        kept.append(item)
+    return kept, skipped
+
+
+def _compact_existing_cases(existing_cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    compact: list[dict[str, Any]] = []
+    for item in existing_cases[:80]:
+        entry: dict[str, Any] = {
+            "endpointId": item.get("endpointId") or "",
+            "category": item.get("category") or "",
+            "name": item.get("name") or "",
+            "expectedStatus": item.get("expectedStatus"),
+        }
+        if item.get("headers"):
+            entry["headers"] = item["headers"]
+        if item.get("query"):
+            entry["query"] = item["query"]
+        if item.get("body") is not None:
+            entry["body"] = item["body"]
+        if item.get("assertions"):
+            entry["assertions"] = item["assertions"]
+        compact.append(entry)
+    return compact
+
+
+def _safe_case_assertions(raw_assertions: Any, expected_business_code: Any = None) -> list[dict[str, Any]]:
+    validated: list[dict[str, Any]] = []
+    if isinstance(raw_assertions, list):
+        for entry in raw_assertions[:20]:
+            try:
+                validated.extend(validate_assertions_payload([entry]))
+            except ValueError:
+                continue
+    if expected_business_code is not None and not isinstance(expected_business_code, bool):
+        has_code_assertion = any(
+            item.get("type") == "jsonpath" and (item.get("target") or item.get("path")) in {"$.code", "$.errCode", "$.errorCode"}
+            for item in validated
+        )
+        if not has_code_assertion:
+            code_val: Any = expected_business_code
+            if isinstance(code_val, str) and re.fullmatch(r"-?\d+", code_val.strip()):
+                code_val = int(code_val.strip())
+            validated.insert(0, {"type": "jsonpath", "target": "$.code", "operator": "eq", "expected": code_val})
+    return validated
+
+
+def _enforce_spec_rules_on_case(
+    case: dict[str, Any],
+    endpoint: dict[str, Any],
+    spec_rules: dict[str, Any],
+    *,
+    apply_custom_name_prefix: bool = False,
+) -> dict[str, Any]:
+    """Deterministically enforce required project spec rules on a generated case."""
+    rules_list = spec_rules.get("rules") or []
+    required_blob = "\n".join(f"{r[0]} {r[1]}" for r in rules_list if isinstance(r, list) and len(r) >= 3 and r[2] == "必选")
+
+    assertions = list(case.get("assertions") or [])
+    # 1. Auto-correct root JSONPath assertions (e.g. $.city -> $.data.city) when response wraps fields under $.data.*
+    if "$.data." in required_blob or "响应包裹" in required_blob:
+        resp_fields = extract_response_fields(endpoint)
+        json_paths = {f["jsonPath"] for f in resp_fields}
+        if json_paths:
+            fixed_assertions = []
+            for a in assertions:
+                if isinstance(a, dict) and a.get("type") == "jsonpath":
+                    target = str(a.get("path") or a.get("target") or "").strip()
+                    if target.startswith("$.") and not target.startswith("$.data.") and target not in json_paths:
+                        candidate = "$.data." + target[2:]
+                        if candidate in json_paths:
+                            a = {**a, "target": candidate}
+                            a.pop("path", None)
+                fixed_assertions.append(a)
+            assertions = fixed_assertions
+
+    # 2. Ensure required $.code assertion when the endpoint documents a unique business code for expectedStatus
+    if ("业务码" in required_blob or "$.code" in required_blob) and not any(
+        isinstance(a, dict) and a.get("type") == "jsonpath" and (a.get("target") or a.get("path")) in {"$.code", "$.errCode", "$.errorCode"}
+        for a in assertions
+    ):
+        codes = response_business_codes(
+            endpoint.get("responses") or {},
+            int(case.get("expectedStatus") or 200),
+            positive=case.get("category") == "正向场景",
+        )
+        if len(codes) == 1:
+            assertions.insert(0, {"type": "jsonpath", "target": "$.code", "operator": "eq", "expected": codes[0]})
+
+    case["assertions"] = assertions
+
+    # 3. For rule-based generation on projects with saved custom naming rules ("[模块] ..."), add [模块] prefix
+    if apply_custom_name_prefix and spec_rules.get("isCustom"):
+        naming_fmt = ""
+        for sec in spec_rules.get("sections") or []:
+            for field in (sec.get("fields") or []) if isinstance(sec, dict) else []:
+                if isinstance(field, list) and len(field) >= 2 and "命名格式" in str(field[0]):
+                    naming_fmt = str(field[1]).strip()
+        if naming_fmt.startswith("[") and not re.match(r"^\[.+?\]", str(case.get("name") or "")):
+            tag = (endpoint.get("tags") or ["接口"])[0]
+            case["name"] = f"[{tag}] {case['name']}"[:160]
+
+    return case
+
+
 def generate_with_llm(endpoints: list[dict[str, Any]], categories: list[str], config: AiConnection, *,
-                      prompt: str, user_context: dict[str, Any]) -> list[dict[str, Any]]:
+                      prompt: str, user_context: dict[str, Any],
+                      existing_cases: list[dict[str, Any]] | None = None,
+                      project_memories: list[str] | None = None,
+                      spec_rules: list[str] | None = None) -> list[dict[str, Any]]:
     invalid_message = "模型未返回有效用例列表，请检查模型输出格式或选择 Schema 规则生成"
-    result = generation_response(config, {
+    endpoint_payloads = []
+    for item in endpoints:
+        payload = {key: value for key, value in item.items()
+                   if key in {"id", "method", "path", "summary", "description", "deprecated", "security", "params", "body", "responses"}}
+        error_scenarios = documented_error_scenarios(item)
+        if error_scenarios:
+            payload["documentedErrorScenarios"] = error_scenarios
+        endpoint_payloads.append(payload)
+
+    instruction: dict[str, Any] = {
         "stage": "generateCases",
         "instructions": prompt,
         "allowedCategories": categories,
-        "outputSchema": {"items": [{"endpointId": "原样使用输入中的 id", "name": "用例名称", "category": "允许类型之一", "query": {}, "body": None, "expectedStatus": 200}]},
-        "endpoints": [{key: value for key, value in item.items()
-                       if key in {"id", "method", "path", "summary", "security", "params", "body", "responses"}} for item in endpoints],
+        "outputSchema": {
+            "items": [{
+                "endpointId": "原样使用输入中的 id",
+                "name": "用例名称",
+                "category": "允许类型之一",
+                "pathValues": {},
+                "headers": {},
+                "query": {},
+                "body": None,
+                "expectedStatus": 200,
+                "expectedBusinessCode": None,
+                "authOverride": None,
+                "assertions": [],
+                "enabled": True,
+            }]
+        },
+        "endpoints": endpoint_payloads,
         "userContext": user_context,
-    }, invalid_message)
+    }
+    if existing_cases:
+        instruction["existingCases"] = _compact_existing_cases(existing_cases)
+    if project_memories:
+        instruction["projectMemories"] = [str(m)[:500] for m in project_memories[:20] if str(m).strip()]
+    if spec_rules:
+        instruction["projectSpecRules"] = [str(r)[:400] for r in spec_rules[:30] if str(r).strip()]
+
+    result = generation_response(config, instruction, invalid_message)
     raw_items = result.get("items")
     if not isinstance(raw_items, list):
         raise ValueError(invalid_message)
@@ -310,20 +684,74 @@ def generate_with_llm(endpoints: list[dict[str, Any]], categories: list[str], co
                 expected = positive_status(endpoint)
         schema = (endpoint.get("body") or {}).get("schema")
         body = item.get("body")
-        if schema and category in {"正向场景", "权限校验"}:
+        if schema and category in {"正向场景", "权限校验"} and not isinstance(body, str):
             body = sample_value(schema, body if body is not None else NO_SAMPLE)
         query = item.get("query") if isinstance(item.get("query"), dict) else {}
-        generated.append(case_for(endpoint, str(item.get("name") or f"{endpoint['summary']} - {category}")[:160], category,
-                                  expected, body=body, query={str(k): "" if v is None else str(v) for k, v in query.items()},
-                                  auth_override="none" if category == "权限校验" else None))
+        headers = item.get("headers") if isinstance(item.get("headers"), dict) else {}
+        raw_path_values = item.get("pathValues") if isinstance(item.get("pathValues"), dict) else {}
+        path_values = {str(k): "" if v is None else str(v) for k, v in raw_path_values.items() if str(k).strip()}
+        case_name = str(item.get("name") or f"{endpoint['summary']} - {category}")[:160]
+
+        # Deterministic guard: if a negative case targets a path param (e.g. non-integer ID or 404 not found)
+        # and the LLM omitted pathValues, synthesize an appropriate invalid/nonexistent path value instead of "1".
+        ep_path_params = [p for p in (endpoint.get("params") or []) if isinstance(p, dict) and p.get("in") == "path" and p.get("name")]
+        if ep_path_params and not path_values:
+            if expected in {400, 422} and re.search(r"非整数|非数字|类型错误|格式错误|非法.*id|invalid.*id", case_name, re.I):
+                for pp in ep_path_params:
+                    pschema = pp.get("schema") or pp
+                    if isinstance(pschema, dict) and pschema.get("type") in {"integer", "number"}:
+                        path_values[pp["name"]] = "abc"
+                        break
+            elif expected == 404 and re.search(r"不存在|未找到|not.?found", case_name, re.I):
+                for pp in ep_path_params:
+                    pschema = pp.get("schema") or pp
+                    path_values[pp["name"]] = (
+                        "999999999" if isinstance(pschema, dict) and pschema.get("type") in {"integer", "number"} else "nonexistent-id-404"
+                    )
+
+        assertions = _safe_case_assertions(item.get("assertions"), item.get("expectedBusinessCode"))
+        enabled = bool(item.get("enabled", expected < 500))
+        explicit_auth = item.get("authOverride")
+        if explicit_auth == "none":
+            auth_override = "none"
+        elif category == "权限校验" and endpoint.get("security") and not headers.get("Authorization") and not headers.get("authorization"):
+            # Only strip Authorization automatically for missing-auth / unauthenticated cases,
+            # NOT for expired/invalid-token/disabled-user/forbidden-role cases.
+            is_missing_auth_case = bool(re.search(r"缺少|未认证|未登录|无令牌|无凭证|missing|without|unauth|10011", case_name, re.I))
+            is_other_auth_case = bool(re.search(r"过期|无效|禁用|锁定|角色|无权限|越权|expired|invalid|disabled|locked|forbidden|10012|10013|10021|20004|20005", case_name, re.I))
+            auth_override = "none" if (is_missing_auth_case or not is_other_auth_case) else None
+        else:
+            auth_override = None
+        generated.append(case_for(
+            endpoint,
+            case_name,
+            category,
+            expected,
+            body=body,
+            query={str(k): "" if v is None else str(v) for k, v in query.items()},
+            path_values=path_values or None,
+            headers={str(k): "" if v is None else str(v) for k, v in headers.items()},
+            auth_override=auth_override,
+            assertions=assertions,
+            enabled=enabled,
+        ))
     if not generated:
+        if existing_cases:
+            return []
         raise ValueError("模型未返回可用用例，请检查模型输出格式或选择 Schema 规则生成")
     return generated
 
 
-@router.post("/api/cases/generate")
-def generate_cases(body: GenerateRequest, auth: AuthContext = require_project("qa", token_scope="write")):
-    pid = auth.project_id
+def _execute_case_generation(
+    body: GenerateRequest,
+    pid: str,
+    on_progress: Callable[[int, str, str], None] | None = None,
+) -> dict[str, Any]:
+    def emit(percent: int, stage: str, message: str) -> None:
+        if on_progress:
+            on_progress(percent, stage, message)
+
+    emit(8, "validate", "正在校验生成选项与模型配置…")
     llm_config = body.llm
     if llm_config is None and body.useServerAi:
         with rt.db() as connection:
@@ -351,10 +779,13 @@ def generate_cases(body: GenerateRequest, auth: AuthContext = require_project("q
     try:
         prompt = load_create_testcase_prompt() if llm_config else ""
         if auto_select and llm_config:
-            endpoint_ids = select_generation_endpoints(llm_config, prompt, user_context, project_id=pid)
+            endpoint_ids = select_generation_endpoints(
+                llm_config, prompt, user_context, project_id=pid, on_progress=on_progress
+            )
     except ValueError as error:
         raise HTTPException(502, str(error)) from error
     overrides = {} if auto_select else body.endpointOverrides
+    emit(48, "load_endpoints", f"正在读取 {len(endpoint_ids)} 个接口的完整定义与 Schema…")
     with rt.db() as connection:
         rows = connection.execute(
             f"SELECT * FROM endpoints WHERE project_id=? AND id IN ({','.join('?' for _ in endpoint_ids)})",
@@ -388,15 +819,52 @@ def generate_cases(body: GenerateRequest, auth: AuthContext = require_project("q
                 f"SELECT name,rows_json FROM datasets WHERE project_id=? AND id IN ({','.join('?' for _ in body.datasetIds)})",
                 [pid, *body.datasetIds],
             ).fetchall()
+        existing_cases: list[dict[str, Any]] = []
+        if auto_select or not body.replaceExisting:
+            existing_rows = connection.execute(
+                f"SELECT * FROM cases WHERE project_id=? AND endpoint_id IN ({','.join('?' for _ in selected)})",
+                [pid, *selected],
+            ).fetchall()
+            existing_cases = [case_wire(row) for row in existing_rows]
+        spec_rules = load_project_spec_rules(connection, pid)
+
+    preview_names = "、".join(f"{ep['method']} {ep['path']}" for ep in selected_endpoints[:3])
+    if len(selected_endpoints) > 3:
+        preview_names += f" 等 {len(selected_endpoints)} 个接口"
+    emit(56, "endpoints_ready", f"已锁定目标接口：{preview_names}")
+
+    project_memories = [m["text"] for m in load_project_memories(rt, pid)] if llm_config else []
+    prompt_spec_rules = format_spec_rules_for_prompt(spec_rules) if llm_config else []
+    if llm_config:
+        emit(
+            59,
+            "load_memories",
+            f"已加载 {len(spec_rules['rules'])} 条项目测试规范"
+            + (f"与 {len(project_memories)} 条项目记忆" if project_memories else "")
+            + "，将按规范约束生成用例…",
+        )
+
     try:
         if llm_config:
+            existing_hint = f"（已存在 {len(existing_cases)} 条用例，将自动去重）" if existing_cases else ""
+            emit(62, "generate_cases", f"正在调用 AI 生成用例（场景：{' / '.join(categories)}）{existing_hint}…")
             generated = generate_with_llm(selected_endpoints, categories, llm_config,
-                                          prompt=prompt, user_context=user_context)
+                                          prompt=prompt, user_context=user_context,
+                                          existing_cases=existing_cases,
+                                          project_memories=project_memories,
+                                          spec_rules=prompt_spec_rules)
         else:
+            emit(65, "generate_cases", f"正在按接口 Schema 与 {len(spec_rules['rules'])} 条测试规范生成用例…")
             generated = [case for endpoint in selected_endpoints for case in build_cases(endpoint, categories)]
     except ValueError as error:
         raise HTTPException(502, str(error)) from error
+
+    emit(84, "expand_datasets", f"已生成 {len(generated)} 条候选用例，正在按测试规范校验与去重…")
     endpoint_by_id = {endpoint["id"]: endpoint for endpoint in selected_endpoints}
+    for item in generated:
+        ep = endpoint_by_id.get(item["endpointId"])
+        if ep:
+            _enforce_spec_rules_on_case(item, ep, spec_rules, apply_custom_name_prefix=not llm_config)
     positive_cases = [item for item in generated if item["category"] == "正向场景"]
     for dataset in dataset_rows:
         for row_index, data_row in enumerate(json.loads(dataset["rows_json"])[:100]):
@@ -422,6 +890,28 @@ def generate_cases(body: GenerateRequest, auth: AuthContext = require_project("q
                 break
         if len(generated) >= 500:
             break
+
+    generated, skipped_duplicates = deduplicate_generated_cases(
+        generated,
+        existing_cases if (auto_select or not body.replaceExisting) else [],
+    )
+    if llm_config and "异常处理" in categories:
+        baseline = [*(existing_cases if (auto_select or not body.replaceExisting) else []), *generated]
+        supplement_categories = [c for c in categories if c in {"参数校验", "异常处理"}]
+        supplement_candidates = []
+        for endpoint in selected_endpoints:
+            if not any(item.get("code") is not None for item in documented_error_scenarios(endpoint)):
+                continue
+            for rule_case in build_cases(endpoint, supplement_categories):
+                if rule_case["category"] == "异常处理" and any((a.get("target") or a.get("path")) == "$.code" for a in (rule_case.get("assertions") or [])):
+                    supplement_candidates.append(rule_case)
+        supplemented, _ = deduplicate_generated_cases(supplement_candidates, baseline)
+        if supplemented:
+            generated.extend(supplemented)
+            emit(87, "supplement", f"已按接口文档错误码定义自动补齐 {len(supplemented)} 条未覆盖的失败用例…")
+    if skipped_duplicates > 0:
+        emit(89, "dedup", f"已自动过滤 {skipped_duplicates} 条重复用例，保留 {len(generated)} 条新增用例…")
+    emit(92, "saving", f"正在保存 {len(generated)} 条测试用例到用例库…")
     with rt.db() as connection:
         if body.replaceExisting and not auto_select:
             connection.execute(
@@ -433,17 +923,72 @@ def generate_cases(body: GenerateRequest, auth: AuthContext = require_project("q
             custom_definition = ({"method": definition["method"], "path": definition["path"],
                                   "contract": request_contract(definition["params"], definition.get("body"))}
                                  if isinstance(overrides.get(item["endpointId"]), dict) else None)
-            connection.execute("""INSERT INTO cases(id,project_id,name,category,endpoint_id,method,path,query_json,path_values_json,headers_json,body_json,expected_status,enabled,auth_override,updated_at,request_definition_json)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            connection.execute("""INSERT INTO cases(id,project_id,name,category,endpoint_id,method,path,query_json,path_values_json,headers_json,body_json,expected_status,enabled,auth_override,updated_at,request_definition_json,assertions_json)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (item["id"], pid, item["name"], item["category"], item["endpointId"], item["method"], item["path"],
                  json.dumps(item["query"], ensure_ascii=False), json.dumps(item["pathValues"], ensure_ascii=False), json.dumps(item["headers"], ensure_ascii=False),
                  json.dumps(item["body"], ensure_ascii=False) if item["body"] is not None else None,
-                 item["expectedStatus"], 1, item["authOverride"], rt.now(),
-                 json.dumps(custom_definition, ensure_ascii=False) if custom_definition else None))
-    result = {"count": len(generated), "mode": "ai" if llm_config else "rules"}
+                 item["expectedStatus"], 1 if item.get("enabled", True) else 0, item["authOverride"], rt.now(),
+                 json.dumps(custom_definition, ensure_ascii=False) if custom_definition else None,
+                 json.dumps(item.get("assertions") or [], ensure_ascii=False)))
+    result: dict[str, Any] = {"count": len(generated), "mode": "ai" if llm_config else "rules"}
     if auto_select:
         result["endpointCount"] = len({item["endpointId"] for item in generated})
+    if skipped_duplicates > 0:
+        result["skippedDuplicates"] = skipped_duplicates
     return result
+
+
+@router.post("/api/cases/generate")
+def generate_cases(body: GenerateRequest, auth: AuthContext = require_project("qa", token_scope="write")):
+    return _execute_case_generation(body, auth.project_id)
+
+
+@router.post("/api/cases/generate/stream")
+def generate_cases_stream(body: GenerateRequest, auth: AuthContext = require_project("qa", token_scope="write")):
+    pid = auth.project_id
+    events: queue.Queue[dict[str, Any] | None] = queue.Queue()
+
+    def on_progress(percent: int, stage: str, message: str) -> None:
+        events.put({"type": "progress", "percent": percent, "stage": stage, "message": message})
+
+    def worker() -> None:
+        try:
+            result = _execute_case_generation(body, pid, on_progress=on_progress)
+            skipped = int(result.get("skippedDuplicates") or 0)
+            if result["count"] == 0 and skipped > 0:
+                done_msg = f"已完成，本次 {skipped} 条候选用例均已存在，未重复写入"
+            elif skipped > 0:
+                done_msg = f"已完成，共写入 {result['count']} 条新用例（已自动跳过 {skipped} 条重复用例）"
+            else:
+                done_msg = f"已完成，共写入 {result['count']} 条用例"
+            events.put({"type": "done", "percent": 100, "result": result, "message": done_msg})
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+            events.put({"type": "error", "status": exc.status_code, "detail": detail})
+        except Exception as exc:
+            events.put({"type": "error", "status": 500, "detail": f"生成失败：{exc}"})
+        finally:
+            events.put(None)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    def stream():
+        while True:
+            try:
+                item = events.get(timeout=5.0)
+            except queue.Empty:
+                yield json.dumps({"type": "heartbeat"}, ensure_ascii=False) + "\n"
+                continue
+            if item is None:
+                break
+            yield json.dumps(item, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(
+        stream(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 class CaseUpdate(BaseModel):

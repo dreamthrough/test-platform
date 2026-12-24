@@ -18,6 +18,7 @@ from ..services.analytics import compute_project_trends
 from ..services.execution import (
     RunPreparationError,
     attach_run_definitions,
+    build_fallback_execution_context,
     case_run_name,
     finalize_run_environment,
     prepare_run_environment,
@@ -131,7 +132,11 @@ def get_run(run_id: str, auth: AuthContext = require_project("viewer", token_sco
     maybe_backfill_allure(run_id, row)
     with rt.db() as connection:
         refreshed = connection.execute("SELECT * FROM runs WHERE id=? AND project_id=?", (run_id, auth.project_id)).fetchone()
-    return run_wire(refreshed or row)
+        target = refreshed or row
+        fallback_context = None
+        if not ("context_json" in target.keys() and target["context_json"]):
+            fallback_context = build_fallback_execution_context(connection, auth.project_id, target["environment_name"])
+    return run_wire(target, fallback_context=fallback_context)
 
 
 @router.post("/api/runs")
@@ -230,9 +235,14 @@ def create_run(body: RunRequest, background_tasks: BackgroundTasks, auth_ctx: Au
                     connection, env["id"], secret_variables={TOKEN_VARIABLE: token}, updated_by=auth_ctx.user_id
                 )
         run_id = uuid.uuid4().hex[:12]
-        connection.execute("""INSERT INTO runs(id,project_id,created_by,status,case_total,environment_name,started_at,name,kind,skipped_count)
-            VALUES(?,?,?,?,?,?,?,?,?,?)""",
-            (run_id, pid, auth_ctx.user_id, "queued", len(cases), env["name"], rt.now(), name, kind, len(case_ids) - len(cases)))
+        context_json = (
+            json.dumps(env_payload["execution_context"], ensure_ascii=False)
+            if env_payload.get("execution_context")
+            else None
+        )
+        connection.execute("""INSERT INTO runs(id,project_id,created_by,status,case_total,environment_name,started_at,name,kind,skipped_count,context_json)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            (run_id, pid, auth_ctx.user_id, "queued", len(cases), env["name"], rt.now(), name, kind, len(case_ids) - len(cases), context_json))
         external = worker_mode() == "external"
         if external:
             enqueue_job(

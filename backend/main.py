@@ -61,7 +61,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="接口测试 Agent", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="接口测试 Agent", version="1.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=SETTINGS.cors_origins,
@@ -80,6 +80,7 @@ async def input_validation_error(request: Request, error: RequestValidationError
         "/api/ai/intent",
         "/api/ai/plan-run",
         "/api/cases/generate",
+        "/api/cases/generate/stream",
     }:
         return JSONResponse(status_code=422, content={"detail": "请求字段格式错误，请检查接入配置和生成选项"})
     return await request_validation_exception_handler(request, error)

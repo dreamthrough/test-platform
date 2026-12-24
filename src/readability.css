@@ -23,6 +23,26 @@
   align-content: start;
 }
 
+.modal-generation .modal-generation-footer {
+  position: sticky;
+  z-index: 1;
+  bottom: -17px;
+  margin: 0 -17px -17px;
+  padding: 12px 17px 17px;
+  border-top: 1px solid #e8edef;
+  background: #fff;
+  display: grid;
+  gap: 8px;
+}
+
+.modal-generation .modal-generation-footer .modal-actions {
+  position: static;
+  margin: 0;
+  padding: 0;
+  border-top: 0;
+  background: transparent;
+}
+
 .modal-generation .modal-actions {
   position: sticky;
   z-index: 1;
@@ -365,10 +385,16 @@ kbd,
     padding: 12px 14px 16px;
   }
 
+  .modal-generation .modal-generation-footer,
   .modal-generation .modal-actions {
     bottom: -16px;
     margin: 0 -14px -16px;
     padding: 11px 14px 16px;
+  }
+
+  .modal-generation .modal-generation-footer .modal-actions {
+    margin: 0;
+    padding: 0;
   }
 
   .endpoint-picker-filters {

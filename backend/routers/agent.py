@@ -27,24 +27,25 @@ from ..environment_login import (
     ACCOUNT_FIELDS, ACCOUNT_VARIABLE, PASSWORD_FIELDS, PASSWORD_VARIABLE, TOKEN_VARIABLE,
     LoginError, bearer_prerequisites, bearer_token, is_login_route, login_variables,
 )
-from ..project_agent import AgentMessage, ProjectData, chat_with_project
-from ..project_memory import database_project_memory, project_memory_for
+from ..project_agent import AgentMessage, ProjectData, chat_with_project, offline_report_analysis
+from ..project_memory import active_project_memory, database_project_memory, load_project_memories, memory_intent, project_memory_for
 from ..pytest_harness.diagnostics import preflight_issues
 from ..pytest_harness.variables import VariableError, request_variable_names, resolve_auth
 from ..shop_flow import OrderPlan, ROUTES as SHOP_ROUTES, asks_for_order_flow, compile_order_steps
 from ..services.execution import (
-    attach_run_definitions, case_run_name, login_endpoint_for_run, request_contract, run_summary_wire,
+    attach_run_definitions, build_run_execution_context, case_run_name, login_endpoint_for_run, request_contract, run_summary_wire,
 )
 from ..services.openapi import case_for, decode_endpoint, positive_status, response_business_codes
 from ..services.queue import enqueue_job, worker_mode
 from ..services.secrets import resolve_runtime_secrets
 from .cases import (
     AGENT_CASE_DRAFT_LIMIT, AI_ENDPOINT_SELECTION_LIMIT, TextAttachment, attachment_payload,
-    case_wire, generate_with_llm, generation_response, load_create_testcase_prompt,
+    case_wire, deduplicate_generated_cases, generate_with_llm, generation_response, load_create_testcase_prompt,
     select_generation_endpoints,
 )
 from .flows import step_from_endpoint, suite_case_ids, validate_flow_steps
 from .providers import resolve_ai_connection
+from .workspace_state import format_spec_rules_for_prompt, load_project_spec_rules
 
 router = APIRouter()
 
@@ -143,17 +144,18 @@ def save_agent_case_drafts(connection, cases: list[dict[str, Any]], endpoints: d
             INSERT INTO case_drafts(
                 id,project_id,batch_id,name,category,priority,endpoint_id,method,path,query_json,path_values_json,
                 headers_json,body_json,expected_status,enabled,auth_override,request_definition_json,
-                environment_id,status,created_at,updated_at,position,steps_json,endpoint_ids_json
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                environment_id,status,created_at,updated_at,position,steps_json,endpoint_ids_json,assertions_json
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, (
             item["id"], project_id, batch_id, item["name"], item["category"], item.get("priority", "medium"),
             item.get("endpointId") or first_step.get('endpointId'), item["method"], item["path"], json.dumps(item.get("query", {}), ensure_ascii=False),
             json.dumps(item["pathValues"], ensure_ascii=False), json.dumps(item["headers"], ensure_ascii=False),
             json.dumps(item["body"], ensure_ascii=False) if item["body"] is not None else None,
-            item["expectedStatus"], 1, item["authOverride"],
+            item["expectedStatus"], 1 if item.get("enabled", True) else 0, item["authOverride"],
             json.dumps(request_definition, ensure_ascii=False) if request_definition else None, environment_id, "draft", created_at, created_at, position,
             json.dumps(item['steps'], ensure_ascii=False) if item.get('steps') else None,
             json.dumps([step['endpointId'] for step in item['steps']], ensure_ascii=False) if item.get('steps') else None,
+            json.dumps(item.get("assertions") or [], ensure_ascii=False),
         ))
     return batch_id
 
@@ -274,8 +276,20 @@ def prepare_agent_payload(connection, env_row, cases, approval, *, drafts):
         variables[TOKEN_VARIABLE] = token
         if TOKEN_VARIABLE not in secret_names:
             secret_names.append(TOKEN_VARIABLE)
+    execution_context = build_run_execution_context(
+        env,
+        variables=variables,
+        secret_names=secret_names,
+        auth=run_auth,
+        timeout_seconds=timeout_seconds,
+        needs_login=login,
+        login_path=login_path,
+        has_token=bool(token),
+        is_snapshot=True,
+    )
     return ({'base_url': env['base_url'], 'auth': run_auth, 'variables': variables,
-             'secret_variables': secret_names, 'timeout': timeout_seconds},
+             'secret_variables': secret_names, 'timeout': timeout_seconds,
+             'execution_context': execution_context},
             (login_path, login_schema, credentials) if login else None)
 
 
@@ -304,14 +318,15 @@ def finalize_case_drafts(connection, batch_id, run_id, *, partial=False):
             connection.execute("""
                 INSERT INTO cases(
                     id,project_id,name,category,priority,endpoint_id,method,path,query_json,path_values_json,headers_json,
-                    body_json,expected_status,enabled,auth_override,updated_at,request_definition_json,steps_json
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    body_json,expected_status,enabled,auth_override,updated_at,request_definition_json,steps_json,assertions_json
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT (id) DO NOTHING
             """, (
                 promoted_id, draft_project_id, draft["name"], draft["category"], draft["priority"], draft["endpoint_id"],
                 draft["method"], draft["path"], draft["query_json"], draft["path_values_json"], draft["headers_json"],
-                draft["body_json"], draft["expected_status"], 1, draft["auth_override"], rt.now(),
+                draft["body_json"], draft["expected_status"], 1 if draft["enabled"] else 0, draft["auth_override"], rt.now(),
                 draft["request_definition_json"], json.dumps(steps, ensure_ascii=False) if steps else None,
+                draft["assertions_json"] if "assertions_json" in draft.keys() else "[]",
             ))
             if steps and endpoint_ids:
                 connection.execute('''INSERT INTO flows(id,project_id,name,description,endpoint_ids_json,updated_at,case_id)
@@ -390,9 +405,22 @@ def create_agent_case_drafts(goal, attachment, history, config, environment_id, 
         generated = [generate_agent_flow_with_llm(endpoints, config, prompt=prompt, user_context=user_context)]
         flow_summary = {'steps': len(generated[0]['steps']), 'description': '按步骤顺序执行，前置失败后跳过后续步骤，整条流程通过后加入用例库。'}
     else:
+        with rt.db() as connection:
+            existing_rows = connection.execute(
+                f"SELECT * FROM cases WHERE project_id=? AND endpoint_id IN ({','.join('?' for _ in endpoint_ids)})",
+                [project_id, *endpoint_ids],
+            ).fetchall()
+            existing_cases = [case_wire(row) for row in existing_rows]
+            spec_rules = load_project_spec_rules(connection, project_id)
+        project_memories = [m["text"] for m in load_project_memories(rt, project_id)]
         generated = generate_with_llm(
             endpoints, requested_agent_case_categories(goal), config, prompt=prompt, user_context=user_context,
+            existing_cases=existing_cases, project_memories=project_memories,
+            spec_rules=format_spec_rules_for_prompt(spec_rules),
         )
+        generated, skipped_dup = deduplicate_generated_cases(generated, existing_cases)
+        if not generated:
+            return {'answer': f'本次生成的 {skipped_dup} 条用例均已在用例库中存在，无需重复创建草稿。'}
     truncated = len(generated) > AGENT_CASE_DRAFT_LIMIT
     generated = generated[:AGENT_CASE_DRAFT_LIMIT]
     with rt.db() as connection:
@@ -503,6 +531,19 @@ def handle_agent_chat(body, auth: AuthContext, request_hash):
         if asks_for_case_count(goal):
             with rt.db() as connection:
                 return case_count_answer(connection, pid)
+        if mem_intent := memory_intent(goal):
+            op, detail = mem_intent
+            mem = active_project_memory(rt)
+            scope = str(body.memoryScope) if body.memoryScope else f'project:{pid}'
+            if op == 'create':
+                return {'answer': mem.remember(scope, detail)}
+            items = mem.search(scope, detail)
+            target_id = items[0]['id'] if len(items) == 1 else None
+            return {'answer': mem.forget(scope, target_id, detail)}
+        if intent == Intent.ANALYZE:
+            project_memories = [m["text"] for m in load_project_memories(rt, pid)]
+            with rt.db() as connection:
+                return offline_report_analysis(connection, pid, goal, project_memories=project_memories)
         raise HTTPException(400, '请先在「接入AI」配置模型')
     try:
         if intent == Intent.DRAFT:
@@ -540,15 +581,52 @@ def handle_agent_chat(body, auth: AuthContext, request_hash):
 
 def project_chat(body, goal, attachment, *, allow_run, project_id: str = "default", config=None):
     llm = config or body.llm
-    memory = (
-        database_project_memory(rt.db)
-        if rt.current_database_url()
-        else project_memory_for(rt.LOCAL_DIR / 'langmem.sqlite3')
-    )
+    memory = active_project_memory(rt)
+    scope = str(body.memoryScope) if body.memoryScope else f'project:{project_id}'
+    project_memories = [m["text"] for m in memory.list_all(scope)] if not body.memoryScope else None
     return chat_with_project(goal, body.history, attachment, ProjectData(rt.db, run_summary_wire, project_id=project_id),
                              lambda prompt: rt.complete(llm, prompt), allow_run=allow_run,
                              project_memory=memory,
-                             memory_scope=str(body.memoryScope) if body.memoryScope else f'project:{project_id}')
+                             memory_scope=scope,
+                             project_memories=project_memories)
+
+
+class MemoryCreateRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=500)
+
+
+@router.get('/api/ai/memories')
+def list_project_memories_route(auth: AuthContext = require_project("viewer", token_scope="read")):
+    scope = f'project:{auth.project_id}'
+    try:
+        items = active_project_memory(rt).list_all(scope)
+    except apsw.Error:
+        raise HTTPException(503, "项目记忆数据库暂不可用，请稍后重试。") from None
+    return {"items": items, "scope": scope}
+
+
+@router.post('/api/ai/memories')
+def create_project_memory_route(body: MemoryCreateRequest, auth: AuthContext = require_project("dev", token_scope="write")):
+    scope = f'project:{auth.project_id}'
+    try:
+        ok, message, item = active_project_memory(rt).remember_item(scope, body.content)
+    except apsw.Error:
+        raise HTTPException(503, "项目记忆数据库暂不可用，请稍后重试。") from None
+    if not ok:
+        raise HTTPException(400, message)
+    return {"item": item, "message": message, "alreadyExists": message == '这条记忆已经保存过了。'}
+
+
+@router.delete('/api/ai/memories/{memory_id}')
+def delete_project_memory_route(memory_id: str, auth: AuthContext = require_project("dev", token_scope="write")):
+    scope = f'project:{auth.project_id}'
+    try:
+        deleted = active_project_memory(rt).delete_by_id(scope, memory_id)
+    except apsw.Error:
+        raise HTTPException(503, "项目记忆数据库暂不可用，请稍后重试。") from None
+    if not deleted:
+        raise HTTPException(404, "未找到该条项目记忆")
+    return {"deleted": True, "id": memory_id}
 
 
 @router.post("/api/ai/plan-run")
@@ -791,9 +869,14 @@ def approve_agent_task(task_id: str, body: tasks.Approval, background_tasks: Bac
             return JSONResponse({'detail': detail}, status_code=422)
         run_id = uuid.uuid4().hex[:12]
         kind = 'suite' if selection.suiteId else 'flow' if len(cases) == 1 and cases[0].get('steps') else 'cases'
-        conn.execute('''INSERT INTO runs(id,project_id,created_by,status,case_total,environment_name,started_at,name,kind,skipped_count)
-                        VALUES(?,?,?,?,?,?,?,?,?,?)''', (run_id, auth.project_id, auth.user_id, 'queued', len(cases), env['name'], rt.now(),
-                        plan['name'], kind, len(plan['excluded'])))
+        context_json = (
+            json.dumps(payload['execution_context'], ensure_ascii=False)
+            if payload.get('execution_context')
+            else None
+        )
+        conn.execute('''INSERT INTO runs(id,project_id,created_by,status,case_total,environment_name,started_at,name,kind,skipped_count,context_json)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?)''', (run_id, auth.project_id, auth.user_id, 'queued', len(cases), env['name'], rt.now(),
+                        plan['name'], kind, len(plan['excluded']), context_json))
         if row['batch_id']:
             conn.execute("UPDATE case_drafts SET status='running',run_id=?,updated_at=? WHERE batch_id=?",
                          (run_id, rt.now(), row['batch_id']))

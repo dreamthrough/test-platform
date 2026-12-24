@@ -1,11 +1,11 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Database, LoaderCircle, Plus, Search, Trash2, Upload, Zap } from 'lucide-react'
 import { Icon } from './reference/Layout'
 import { GenerationAiOptions, useGenerationAi } from './GenerationAiOptions'
 import { GenerationEndpointList } from './GenerationEndpointList'
 import type { SpecSummary } from './InterfacesPage'
 import { MethodPill, Modal } from './WorkbenchUI'
-import { api, jsonBody } from './lib/api'
+import { api, jsonBody, streamGenerateCases, type GenerateStreamEvent } from './lib/api'
 import {
   editorTypes,
   editorValuePlaceholder,
@@ -27,49 +27,372 @@ function EditorTypeOptions({ type }: { type: string }) {
   </>
 }
 
-export function ImportModal({ onClose, onDone }: { onClose: () => void; onDone: (message: string) => Promise<void> }) {
+type SpecAuthVarInfo = {
+  name: string
+  secret: boolean
+  purpose: string
+  status: 'configured' | 'placeholder' | 'missing'
+  matchedBy?: string | null
+  scheme: string
+  in?: string
+  paramName?: string
+  authField?: boolean
+}
+
+type SpecAuthRequirements = {
+  recommendedAuthType: string
+  activeEnvironmentId?: string | null
+  activeEnvironmentName?: string | null
+  activeAuthType: string
+  authTypeMismatch: boolean
+  loginEndpoints: string[]
+  adminEndpointCount: number
+  schemes: Array<{
+    name: string
+    kind: string
+    in?: string
+    paramName?: string
+    endpointCount: number
+    description?: string
+    variables: SpecAuthVarInfo[]
+  }>
+  missingVariables: SpecAuthVarInfo[]
+  placeholderVariables: SpecAuthVarInfo[]
+  notes: string[]
+}
+
+type SpecImportPreview = {
+  projectId: string
+  projectName: string
+  title: string
+  version: string
+  description: string
+  sourceLabel: string
+  sourceType: string
+  sourceUrl?: string | null
+  sourceFormat: string
+  endpointCount: number
+  identicalSpecExists: boolean
+  sameTitleSpecExists: boolean
+  newCount: number
+  identicalCount: number
+  updatedCount: number
+  sampleOverlapCount: number
+  authRequirements?: SpecAuthRequirements
+  endpoints: Array<{
+    method: string
+    path: string
+    summary: string
+    status: 'new' | 'identical' | 'updated'
+    deprecated?: boolean
+    hasDescription?: boolean
+    existingSpecTitle?: string | null
+  }>
+}
+
+type SpecImportResult = {
+  title: string
+  endpointCount: number
+  projectName?: string
+  deduplicated?: boolean
+  mergedEndpointCount?: number
+  envSync?: {
+    environmentId: string
+    environmentName: string
+    addedVariables: string[]
+    updatedAuthType?: string | null
+  }
+}
+
+const PREVIEW_STATUS_LABEL: Record<'new' | 'identical' | 'updated', string> = {
+  new: '新增',
+  identical: '重复去重',
+  updated: '更新覆盖',
+}
+
+const AUTH_VAR_STATUS_LABEL: Record<SpecAuthVarInfo['status'], string> = {
+  configured: '已就绪',
+  placeholder: '已占位待填值',
+  missing: '缺失（将自动补齐）',
+}
+
+export function ImportModal({ projectName = '默认项目', onClose, onDone }: {
+  projectName?: string
+  onClose: () => void
+  onDone: (message: string) => Promise<void>
+}) {
   const [tab, setTab] = useState<'file' | 'url'>('file')
   const [url, setUrl] = useState('')
   const [file, setFile] = useState<File | null>(null)
+  const [preview, setPreview] = useState<SpecImportPreview | null>(null)
+  const [syncEnvAuth, setSyncEnvAuth] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const submit = async () => {
+
+  const runPreview = async () => {
     setBusy(true); setError('')
     try {
-      let result: { title: string; endpointCount: number }
+      let data: SpecImportPreview
       if (tab === 'url') {
-        result = await api('/specs/import-url', jsonBody({ url }))
+        data = await api<SpecImportPreview>('/specs/preview-url', jsonBody({ url }))
       } else {
         if (!file) throw new Error('请选择 OpenAPI / Swagger 文件')
         const form = new FormData()
         form.append('file', file)
-        result = await api('/specs/import-file', { method: 'POST', body: form })
+        data = await api<SpecImportPreview>('/specs/preview-file', { method: 'POST', body: form })
       }
-      await onDone(`已导入「${result.title}」，解析出 ${result.endpointCount} 个接口`)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : '导入失败') }
-    finally { setBusy(false) }
+      setPreview(data)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '解析失败')
+    } finally {
+      setBusy(false)
+    }
   }
+
+  const confirmImport = async () => {
+    setBusy(true); setError('')
+    try {
+      let result: SpecImportResult
+      if (tab === 'url') {
+        result = await api<SpecImportResult>('/specs/import-url', jsonBody({ url, syncEnvAuth }))
+      } else {
+        if (!file) throw new Error('请选择 OpenAPI / Swagger 文件')
+        const form = new FormData()
+        form.append('file', file)
+        form.append('syncEnvAuth', syncEnvAuth ? 'true' : 'false')
+        result = await api<SpecImportResult>('/specs/import-file', { method: 'POST', body: form })
+      }
+      const targetName = result.projectName || preview?.projectName || projectName
+      const dedupText = result.deduplicated
+        ? '（检测到完全相同文档，已自动去重并刷新记录）'
+        : result.mergedEndpointCount
+          ? `（已自动去重合并 ${result.mergedEndpointCount} 个重复接口）`
+          : ''
+      const syncParts: string[] = []
+      if (result.envSync?.addedVariables?.length) {
+        syncParts.push(`补齐前置变量 ${result.envSync.addedVariables.join('、')}`)
+      }
+      if (result.envSync?.updatedAuthType) {
+        syncParts.push(`认证方式设为 ${result.envSync.updatedAuthType}`)
+      }
+      const syncText = syncParts.length
+        ? `；已同步到「${result.envSync?.environmentName || '当前环境'}」：${syncParts.join('，')}`
+        : ''
+      await onDone(`已导入「${result.title}」到项目「${targetName}」，解析出 ${result.endpointCount} 个接口${dedupText}${syncText}`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '导入失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const [expanded, setExpanded] = useState(true)
+  const targetProjectName = preview?.projectName || projectName
   return <div className="dlg" onKeyDown={(event) => { if (event.key === 'Escape' && !busy) onClose() }}>
     <div className="dlg__mask" onClick={busy ? undefined : onClose} />
     <section className="dlg__panel" role="dialog" aria-modal="true" aria-labelledby="import-title">
-      <div className="dlg__head"><h2 className="dlg__title" id="import-title">导入接口文档</h2><button className="dlg__close" aria-label="关闭" onClick={onClose} disabled={busy}><Icon name="x" /></button></div>
-      <div className="dlg__body"><p className="dlg__lead">文档将在<strong>当前项目</strong>解析，登记为可调试的接口定义。</p>
-        <div className="tabs" role="tablist">{(['file', 'url'] as const).map((key) => <button key={key} className={'tab' + (tab === key ? ' is-active' : '')} role="tab" aria-selected={tab === key} onClick={() => { setTab(key); setError('') }}>{key === 'file' ? '本地文件' : '在线地址'}</button>)}</div>
-        {tab === 'file' ? <><label className="dropzone" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); setFile(e.dataTransfer.files[0] || null) }}>
-          <span className="dropzone__icon"><Icon name="upload" /></span><span className="dropzone__acts"><span className="pick">选择文件<input type="file" accept=".json,.yaml,.yml,application/json,text/yaml" onChange={(e) => setFile(e.target.files?.[0] || null)} /></span></span>
-          <span className="dropzone__hint">{file ? file.name + ' · ' + (file.size / 1024).toFixed(1) + ' KB' : 'JSON、YAML'}</span>
-        </label><p className="dlg__tip">支持 OpenAPI 3.x 和 Swagger 2.0 单文件文档，最大 5 MB。</p></> : <>
-          <div className="url-box"><input aria-label="文档地址" type="url" placeholder="粘贴在线文档地址（Swagger UI、OpenAPI 等）" value={url} onChange={(e) => setUrl(e.target.value)} /></div>
-          <p className="dlg__tip">可粘贴 Swagger UI 页面地址，或直接输入 JSON / YAML 文档地址。</p></>}
-        {error && <div role="alert" className="readout is-error">{error}</div>}
-        <div className="fold"><button className="fold__btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><Icon name="chevron-down" />导入说明</button>
-          {expanded && <div className="fold__box">按请求方法和路径登记接口，同步请求参数、响应定义、示例和来源。在线导入时会读取页面引用的同站点接口定义。导入完成后可以查看详情、调试接口或生成测试用例。</div>}
-        </div>
+      <div className="dlg__head">
+        <h2 className="dlg__title" id="import-title">{preview ? '二次确认导入接口文档' : '导入接口文档'}</h2>
+        <button className="dlg__close" aria-label="关闭" onClick={onClose} disabled={busy}><Icon name="x" /></button>
       </div>
-      <div className="dlg__foot"><button className="btn btn--lg" onClick={onClose} disabled={busy}>取消</button><button className="btn btn--lg btn--cta" disabled={busy || (tab === 'url' ? !url.trim() : !file)} onClick={submit}>{busy ? '正在解析…' : '解析并导入'}<Icon name="chevron-right" /></button></div>
+      <div className="dlg__body">
+        {!preview ? <>
+          <p className="dlg__lead">当前目标项目：<strong>{projectName}</strong>。解析后将展示项目与去重核对清单，二次确认后再写入。</p>
+          <div className="tabs" role="tablist">{(['file', 'url'] as const).map((key) => <button key={key} className={'tab' + (tab === key ? ' is-active' : '')} role="tab" aria-selected={tab === key} onClick={() => { setTab(key); setError('') }}>{key === 'file' ? '本地文件' : '在线地址'}</button>)}</div>
+          {tab === 'file' ? <><label className="dropzone" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); setFile(e.dataTransfer.files[0] || null) }}>
+            <span className="dropzone__icon"><Icon name="upload" /></span><span className="dropzone__acts"><span className="pick">选择文件<input type="file" accept=".json,.yaml,.yml,application/json,text/yaml" onChange={(e) => setFile(e.target.files?.[0] || null)} /></span></span>
+            <span className="dropzone__hint">{file ? file.name + ' · ' + (file.size / 1024).toFixed(1) + ' KB' : 'JSON、YAML'}</span>
+          </label><p className="dlg__tip">支持 OpenAPI 3.x 和 Swagger 2.0 单文件文档，最大 5 MB。</p></> : <>
+            <div className="url-box"><input aria-label="文档地址" type="url" placeholder="粘贴在线文档地址（Swagger UI、OpenAPI 等）" value={url} onChange={(e) => setUrl(e.target.value)} /></div>
+            <p className="dlg__tip">可粘贴 Swagger UI 页面地址，或直接输入 JSON / YAML 文档地址。</p></>}
+          {error && <div role="alert" className="readout is-error">{error}</div>}
+          <div className="fold"><button className="fold__btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><Icon name="chevron-down" />导入说明</button>
+            {expanded && <div className="fold__box">完整记录接口描述、参数约束、请求体示例、响应错误码表与原始文档定义；同项目重复文档与同名文档同路径接口会自动去重并迁移已有用例引用。</div>}
+          </div>
+        </> : <div className="import-confirm">
+          <div className="import-confirm-project" role="status">
+            <strong>请确认目标项目：您正在导入到「{targetProjectName}」</strong>
+            <span>确认无误后再提交，避免将接口文档误导入到其他项目。</span>
+          </div>
+          <div className="import-confirm-meta">
+            <div><small>文档名称</small><b>{preview.title}{preview.version ? ` v${preview.version}` : ''}</b></div>
+            <div><small>导入来源</small><b>{preview.sourceLabel}</b></div>
+            <div><small>接口总数</small><b>{preview.endpointCount} 个</b></div>
+            <div><small>文档格式</small><b>{preview.sourceFormat.toUpperCase()}</b></div>
+          </div>
+          <div className="import-confirm-stats">
+            <span className="import-stat is-new">新增接口：{preview.newCount} 个</span>
+            <span className="import-stat is-dup">重复自动去重：{preview.identicalCount} 个</span>
+            <span className="import-stat is-upd">同路径更新覆盖：{preview.updatedCount} 个</span>
+          </div>
+          {preview.identicalSpecExists && <div className="import-confirm-warn" role="alert">
+            当前项目「{targetProjectName}」中已存在内容完全相同的接口文档。继续导入不会重复创建文档或接口，仅刷新同步时间与完整字段信息。
+          </div>}
+          {!preview.identicalSpecExists && preview.sameTitleSpecExists && <div className="import-confirm-warn">
+            当前项目「{targetProjectName}」已存在同名文档「{preview.title}」。继续导入将按方法与路径自动去重覆盖旧版本接口定义，并保留变更对比记录与已有用例关联。
+          </div>}
+          {preview.sampleOverlapCount > 0 && <div className="import-confirm-note">
+            其中 {preview.sampleOverlapCount} 个路径与内置演示文档重名，导入后生成用例将优先采用真实导入文档。
+          </div>}
+          {preview.authRequirements && preview.authRequirements.schemes.length > 0 && (
+            <div className="import-auth-card">
+              <div className="import-auth-head">
+                <strong>鉴权与前置变量识别</strong>
+                <span>
+                  目标环境：{preview.authRequirements.activeEnvironmentName || '未激活环境'}
+                  {preview.authRequirements.recommendedAuthType !== 'none' && ` · 推荐认证 ${preview.authRequirements.recommendedAuthType}`}
+                </span>
+              </div>
+              <div className="import-auth-schemes">
+                {preview.authRequirements.schemes.map((scheme) => (
+                  <div key={scheme.name} className="import-auth-scheme">
+                    <div className="import-auth-scheme-head">
+                      <b>{scheme.name}</b>
+                      <code className="mono">
+                        {scheme.kind === 'apiKey' ? `${scheme.in} · ${scheme.paramName}` : scheme.kind.toUpperCase()}
+                      </code>
+                      <span>覆盖 {scheme.endpointCount} 个接口</span>
+                    </div>
+                    <div className="import-auth-vars">
+                      {scheme.variables.map((v) => (
+                        <div key={`${scheme.name}:${v.name}`} className="import-auth-var">
+                          <code className="mono">{v.name}</code>
+                          <span className="import-auth-var-purpose">{v.purpose}</span>
+                          <em className={`import-auth-var-badge is-${v.status}`}>
+                            {v.status === 'configured' && v.matchedBy && v.matchedBy !== v.name
+                              ? `已就绪（复用 ${v.matchedBy}）`
+                              : AUTH_VAR_STATUS_LABEL[v.status]}
+                          </em>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {preview.authRequirements.notes.map((note, idx) => (
+                <div key={idx} className="import-auth-note">{note}</div>
+              ))}
+              {preview.authRequirements.activeEnvironmentId && (preview.authRequirements.missingVariables.length > 0 || preview.authRequirements.authTypeMismatch) && (
+                <label className="import-auth-sync">
+                  <input
+                    type="checkbox"
+                    checked={syncEnvAuth}
+                    onChange={(event) => setSyncEnvAuth(event.target.checked)}
+                    disabled={busy}
+                  />
+                  <span>
+                    导入时自动为「{preview.authRequirements.activeEnvironmentName}」
+                    {preview.authRequirements.missingVariables.length > 0
+                      ? `补齐 ${preview.authRequirements.missingVariables.map((v) => v.name).join('、')} 前置变量占位`
+                      : ''}
+                    {preview.authRequirements.missingVariables.length > 0 && preview.authRequirements.authTypeMismatch ? '，并' : ''}
+                    {preview.authRequirements.authTypeMismatch
+                      ? `将认证类型设为 ${preview.authRequirements.recommendedAuthType}`
+                      : ''}
+                  </span>
+                </label>
+              )}
+            </div>
+          )}
+          {preview.endpoints.length > 0 && <div className="import-confirm-list">
+            <div className="import-confirm-list-head">接口预览（展示前 {preview.endpoints.length} / {preview.endpointCount} 个）</div>
+            <ul>
+              {preview.endpoints.map((ep, idx) => <li key={`${ep.method}:${ep.path}:${idx}`}>
+                <MethodPill method={ep.method} />
+                <code>{ep.path}</code>
+                <span className="import-ep-summary">{ep.summary}</span>
+                <em className={`import-ep-badge is-${ep.status}`}>{PREVIEW_STATUS_LABEL[ep.status]}</em>
+              </li>)}
+            </ul>
+          </div>}
+          {error && <div role="alert" className="readout is-error">{error}</div>}
+        </div>}
+      </div>
+      <div className="dlg__foot">
+        {preview ? <>
+          <button className="btn btn--lg" onClick={() => { setPreview(null); setError('') }} disabled={busy}>返回修改</button>
+          <button className="btn btn--lg btn--cta" disabled={busy} onClick={confirmImport}>
+            {busy ? '正在导入…' : `确认导入到「${targetProjectName}」`}
+            <Icon name="chevron-right" />
+          </button>
+        </> : <>
+          <button className="btn btn--lg" onClick={onClose} disabled={busy}>取消</button>
+          <button className="btn btn--lg btn--cta" disabled={busy || (tab === 'url' ? !url.trim() : !file)} onClick={runPreview}>
+            {busy ? '正在解析预检…' : '下一步：预检并确认'}
+            <Icon name="chevron-right" />
+          </button>
+        </>}
+      </div>
     </section>
   </div>
+}
+
+type ProgressLogEntry = { time: string; message: string; level?: 'info' | 'done' | 'error' }
+
+function nowClock() {
+  const d = new Date()
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':')
+}
+
+function useGenerationProgress() {
+  const [statusText, setStatusText] = useState('')
+  const [logs, setLogs] = useState<ProgressLogEntry[]>([])
+  const [running, setRunning] = useState(false)
+
+  const start = (initialMessage: string) => {
+    setStatusText(initialMessage)
+    setLogs([{ time: nowClock(), message: initialMessage, level: 'info' }])
+    setRunning(true)
+  }
+
+  const handleEvent = (event: GenerateStreamEvent) => {
+    if (event.type === 'progress') {
+      setStatusText(event.message)
+      setLogs((prev) => [...prev, { time: nowClock(), message: event.message, level: 'info' }])
+    } else if (event.type === 'done') {
+      setStatusText(event.message)
+      setLogs((prev) => [...prev, { time: nowClock(), message: event.message, level: 'done' }])
+      setRunning(false)
+    } else if (event.type === 'error') {
+      setLogs((prev) => [...prev, { time: nowClock(), message: event.detail, level: 'error' }])
+      setRunning(false)
+    }
+  }
+
+  const fail = (message: string) => {
+    setRunning(false)
+    setLogs((prev) => (prev[prev.length - 1]?.message === message ? prev : [...prev, { time: nowClock(), message, level: 'error' }]))
+  }
+
+  const finish = () => setRunning(false)
+
+  return { statusText, logs, running, start, handleEvent, fail, finish }
+}
+
+function GenerationProgressPanel({ progress }: { progress: ReturnType<typeof useGenerationProgress> }) {
+  const logRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight
+  }, [progress.logs.length])
+  if (!progress.running && !progress.logs.length) return null
+  return (
+    <div className="gen-progress" role="status" aria-live="polite">
+      <div className="gen-progress__head">
+        <span className="gen-progress__status">
+          {progress.running && <LoaderCircle size={13} className="spin" aria-hidden="true" />}
+          <strong>{progress.statusText || '正在生成…'}</strong>
+        </span>
+      </div>
+      <div className="gen-progress__logs" ref={logRef}>
+        {progress.logs.map((entry, idx) => (
+          <div key={idx} className={`gen-progress__log${entry.level ? ` is-${entry.level}` : ''}`}>
+            <span className="mono">{entry.time}</span>
+            <span>{entry.message}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
 }
 
 export function GenerateModal({ endpoints, specs, datasets, onClose, onDone, onConfigureAi }: {
@@ -90,6 +413,7 @@ export function GenerateModal({ endpoints, specs, datasets, onClose, onDone, onC
   const generationAi = useGenerationAi()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const progress = useGenerationProgress()
   const endpointIndex = useMemo(() => {
     const sources = new Map(specs.map((spec) => [spec.id, spec.title]))
     const modules = new Set<string>()
@@ -119,15 +443,31 @@ export function GenerateModal({ endpoints, specs, datasets, onClose, onDone, onC
   const submit = async () => {
     if (busy || generationAi.blocked || !canGenerate) return
     setBusy(true); setError('')
+    progress.start(autoSelect ? '已提交 AI 生成任务，准备匹配接口…' : '已提交生成任务…')
     try {
-      const result = await api<{ count: number; mode: string; endpointCount?: number }>('/cases/generate', jsonBody({ endpointIds: selected, categories, datasetIds: selectedDatasets, ...generationAi.requestFields }))
-      await onDone(result.endpointCount !== undefined ? `已为 ${result.endpointCount} 个接口生成 ${result.count} 条用例（AI）`
-        : `生成 ${result.count} 条用例${result.mode === 'rules' ? '（Schema 规则）' : '（AI）'}`)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : '生成失败') }
-    finally { setBusy(false) }
+      const result = await streamGenerateCases(
+        { endpointIds: selected, categories, datasetIds: selectedDatasets, ...generationAi.requestFields },
+        progress.handleEvent,
+      )
+      const dupSuffix = result.skippedDuplicates ? `，已自动跳过 ${result.skippedDuplicates} 条重复用例` : ''
+      if (result.count === 0 && result.skippedDuplicates) {
+        await onDone(`本次生成的 ${result.skippedDuplicates} 条用例均已存在，未重复创建`)
+      } else {
+        await onDone(result.endpointCount !== undefined
+          ? `已为 ${result.endpointCount} 个接口生成 ${result.count} 条用例（AI）${dupSuffix}`
+          : `生成 ${result.count} 条用例${result.mode === 'rules' ? '（Schema 规则）' : '（AI）'}${dupSuffix}`)
+      }
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : '生成失败'
+      setError(msg)
+      progress.fail(msg)
+    } finally {
+      progress.finish()
+      setBusy(false)
+    }
   }
-  return <Modal title="生成测试用例" subtitle="根据接口定义和参数 Schema 构造可执行场景" onClose={onClose} variant="generation batch-generation">
-    <div className="generation-mode"><span className="generation-orb"><Zap size={17} /></span><div><b>测试场景规划</b><small>默认在本地按接口 Schema 生成；也可接入 OpenAI 兼容模型</small></div><span className="mode-badge">本地优先</span></div>
+  return <Modal title="生成测试用例" subtitle="根据接口定义、项目测试规范与参数 Schema 构造可执行场景" onClose={onClose} variant="generation batch-generation">
+    <div className="generation-mode"><span className="generation-orb"><Zap size={17} /></span><div><b>测试场景规划</b><small>默认按接口 Schema 与「测试规范」生成；启用 AI 时自动注入项目测试规范与记忆</small></div><span className="mode-badge">规范联动</span></div>
     <GenerationAiOptions ai={generationAi} busy={busy} onConfigure={onConfigureAi} allowAutoSelect />
     <div className="form-field"><span>生成场景</span><div className="scenario-options">{['正向场景', '参数校验', '权限校验', '异常处理'].map((item) => <label className="checkbox-chip" key={item}><input type="checkbox" checked={categories.includes(item)} onChange={() => toggle(item)} /><span>{item}</span></label>)}</div></div>
     {datasets.length > 0 && <div className="form-field"><span>可选测试数据 <em>用于扩展正向场景</em></span><div className="dataset-choices">{datasets.map((dataset) => <label className="checkbox-chip" key={dataset.id}><input type="checkbox" checked={selectedDatasets.includes(dataset.id)} onChange={() => setSelectedDatasets((current) => current.includes(dataset.id) ? current.filter((id) => id !== dataset.id) : [...current, dataset.id])} /><span>{dataset.name} · {dataset.rowCount} 行</span></label>)}</div></div>}
@@ -141,8 +481,11 @@ export function GenerateModal({ endpoints, specs, datasets, onClose, onDone, onC
       </div>
       <GenerationEndpointList endpoints={filteredEndpoints} selectedIds={selectedIds} onToggle={toggleEndpoint} />
     </div>
-    {error && <div role="alert" className="form-error">{error}</div>}
-    <div className="modal-actions"><button className="button-quiet" onClick={onClose}>取消</button><button className="button-primary" disabled={busy || generationAi.blocked || !canGenerate} onClick={() => void submit()}>{busy ? <LoaderCircle size={14} className="spin" /> : <Zap size={14} />}{busy ? '正在生成…' : '开始生成'}</button></div>
+    <div className="modal-generation-footer">
+      <GenerationProgressPanel progress={progress} />
+      {error && <div role="alert" className="form-error">{error}</div>}
+      <div className="modal-actions"><button className="button-quiet" onClick={onClose} disabled={busy}>取消</button><button className="button-primary" disabled={busy || generationAi.blocked || !canGenerate} onClick={() => void submit()}>{busy ? <LoaderCircle size={14} className="spin" /> : <Zap size={14} />}{busy ? (autoSelect ? 'AI 匹配并生成中…' : '正在生成…') : '开始生成'}</button></div>
+    </div>
   </Modal>
 }
 
@@ -185,6 +528,7 @@ export function SingleGenerateModal({ endpoint, datasets, onClose, onDone, onCon
   const generationAi = useGenerationAi()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const progress = useGenerationProgress()
   const toggleCategory = (value: string) => setCategories((current) => current.includes(value) ? current.filter((item) => item !== value) : [...current, value])
 
   const updateParam = (id: string, change: Partial<EditableParameter>) => {
@@ -236,15 +580,30 @@ export function SingleGenerateModal({ endpoint, datasets, onClose, onDone, onCon
           bodyOverride = { required: bodyRequired, schema: { ...initialBodySchema, example: parsedBody } }
         }
       }
-      const result = await api<{ count: number; mode: string }>('/cases/generate', jsonBody({
-        endpointIds: [endpoint.id], categories, datasetIds: selectedDatasets,
-        endpointOverrides: { [endpoint.id]: { path, params: endpointParams, body: bodyOverride } },
-        replaceExisting: false,
-        ...generationAi.requestFields,
-      }))
-      await onDone(`已为「${endpoint.summary || endpoint.path}」追加 ${result.count} 条用例${result.mode === 'rules' ? '（Schema 规则）' : '（AI）'}`)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : '生成失败') }
-    finally { setBusy(false) }
+      progress.start(generationAi.enabled ? '已提交单接口 AI 生成任务…' : '已提交单接口生成任务…')
+      const result = await streamGenerateCases(
+        {
+          endpointIds: [endpoint.id], categories, datasetIds: selectedDatasets,
+          endpointOverrides: { [endpoint.id]: { path, params: endpointParams, body: bodyOverride } },
+          replaceExisting: false,
+          ...generationAi.requestFields,
+        },
+        progress.handleEvent,
+      )
+      const dupSuffix = result.skippedDuplicates ? `，已自动跳过 ${result.skippedDuplicates} 条重复用例` : ''
+      if (result.count === 0 && result.skippedDuplicates) {
+        await onDone(`「${endpoint.summary || endpoint.path}」本次生成的 ${result.skippedDuplicates} 条用例均已存在，未重复创建`)
+      } else {
+        await onDone(`已为「${endpoint.summary || endpoint.path}」追加 ${result.count} 条用例${result.mode === 'rules' ? '（Schema 规则）' : '（AI）'}${dupSuffix}`)
+      }
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : '生成失败'
+      setError(msg)
+      progress.fail(msg)
+    } finally {
+      progress.finish()
+      setBusy(false)
+    }
   }
 
   return <Modal title="单接口生成测试用例" subtitle={`${endpoint.method} ${endpoint.path} · 生成结果将追加到用例库`} onClose={onClose} variant="generation single-generation">
@@ -275,8 +634,11 @@ export function SingleGenerateModal({ endpoint, datasets, onClose, onDone, onCon
     <GenerationAiOptions ai={generationAi} busy={busy} onConfigure={onConfigureAi} />
     <div className="form-field"><span>生成场景</span><div className="scenario-options">{['正向场景', '参数校验', '权限校验', '异常处理'].map((item) => <label className="checkbox-chip" key={item}><input type="checkbox" checked={categories.includes(item)} onChange={() => toggleCategory(item)} /><span>{item}</span></label>)}</div></div>
     {datasets.length > 0 && <div className="form-field"><span>可选测试数据</span><div className="dataset-choices">{datasets.map((dataset) => <label className="checkbox-chip" key={dataset.id}><input type="checkbox" checked={selectedDatasets.includes(dataset.id)} onChange={() => setSelectedDatasets((current) => current.includes(dataset.id) ? current.filter((id) => id !== dataset.id) : [...current, dataset.id])} /><span>{dataset.name} · {dataset.rowCount} 行</span></label>)}</div></div>}
-    {error && <div className="form-error">{error}</div>}
-    <div className="modal-actions"><button className="button-quiet" onClick={onClose}>取消</button><button className="button-primary" disabled={busy || generationAi.blocked || categories.length === 0} onClick={() => void submit()}>{busy ? <LoaderCircle size={14} className="spin" /> : <Zap size={14} />}生成并添加用例</button></div>
+    <div className="modal-generation-footer">
+      <GenerationProgressPanel progress={progress} />
+      {error && <div role="alert" className="form-error">{error}</div>}
+      <div className="modal-actions"><button className="button-quiet" onClick={onClose} disabled={busy}>取消</button><button className="button-primary" disabled={busy || generationAi.blocked || categories.length === 0} onClick={() => void submit()}>{busy ? <LoaderCircle size={14} className="spin" /> : <Zap size={14} />}{busy ? '正在生成…' : '生成并添加用例'}</button></div>
+    </div>
   </Modal>
 }
 

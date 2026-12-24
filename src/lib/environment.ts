@@ -51,3 +51,64 @@ export function cacheEnvironmentToken(id: string, baseUrl: string, accessToken: 
 export function canRunInEnvironment(item: TestCase, environmentId?: string) {
   return item.enabled && (item.environmentId == null || item.environmentId === environmentId)
 }
+
+export type InteractiveAuthorize = {
+  bearerToken: string
+  apiKeys: Record<string, string>
+  label?: string
+}
+
+const EMPTY_AUTHORIZE: InteractiveAuthorize = { bearerToken: '', apiKeys: {} }
+
+export function cleanBearerToken(raw: string): string {
+  return raw.trim().replace(/^Bearer\s+/i, '').trim()
+}
+
+export function readInteractiveAuthorize(envId?: string): InteractiveAuthorize {
+  const key = `api-agent-authorize:${envId || 'default'}`
+  const saved = loadSessionValue<Partial<InteractiveAuthorize> | null>(key, null)
+  if (!saved || typeof saved !== 'object') return { bearerToken: '', apiKeys: {} }
+  const apiKeys: Record<string, string> = {}
+  if (saved.apiKeys && typeof saved.apiKeys === 'object') {
+    for (const [k, v] of Object.entries(saved.apiKeys)) {
+      if (typeof v === 'string' && v.trim()) apiKeys[k] = v.trim()
+    }
+  }
+  return {
+    bearerToken: typeof saved.bearerToken === 'string' ? cleanBearerToken(saved.bearerToken) : '',
+    apiKeys,
+    label: typeof saved.label === 'string' ? saved.label : undefined,
+  }
+}
+
+export function saveInteractiveAuthorize(envId: string | undefined, data: InteractiveAuthorize): InteractiveAuthorize {
+  const normalized: InteractiveAuthorize = {
+    bearerToken: cleanBearerToken(data.bearerToken || ''),
+    apiKeys: Object.fromEntries(
+      Object.entries(data.apiKeys || {})
+        .map(([k, v]) => [k, (v || '').trim()] as const)
+        .filter(([, v]) => Boolean(v)),
+    ),
+    label: data.label?.trim() || undefined,
+  }
+  try {
+    sessionStorage.setItem(`api-agent-authorize:${envId || 'default'}`, JSON.stringify(normalized))
+  } catch {
+    // Ignore restricted sessionStorage environments.
+  }
+  return normalized
+}
+
+export function clearInteractiveAuthorize(envId?: string): InteractiveAuthorize {
+  try {
+    sessionStorage.removeItem(`api-agent-authorize:${envId || 'default'}`)
+  } catch {
+    // Ignore restricted sessionStorage environments.
+  }
+  return { ...EMPTY_AUTHORIZE, apiKeys: {} }
+}
+
+export function hasInteractiveAuthorize(auth?: InteractiveAuthorize | null): boolean {
+  if (!auth) return false
+  return Boolean(cleanBearerToken(auth.bearerToken || '') || Object.values(auth.apiKeys || {}).some((v) => v.trim()))
+}

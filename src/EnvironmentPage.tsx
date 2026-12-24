@@ -25,6 +25,8 @@ type Props = {
 export function EnvironmentPage({ environments, onChange }: Props) {
   const [editing, setEditing] = useState<TestEnvironment | 'new' | null>(null)
   const [activating, setActivating] = useState('')
+  const [checkingId, setCheckingId] = useState<string | null>(null)
+  const [checkingAll, setCheckingAll] = useState(false)
   const [error, setError] = useState('')
   const rows = [...environments].sort((a, b) => Number(b.isActive) - Number(a.isActive) || a.name.localeCompare(b.name, 'zh-CN'))
   const edit = (env: TestEnvironment | 'new') => { setError(''); setEditing(env) }
@@ -47,35 +49,150 @@ export function EnvironmentPage({ environments, onChange }: Props) {
   const current = rows.find(e => e.id === selected) || rows[0]
   const configured = rows.filter(e => !!e.baseUrl)
   const history = (e:TestEnvironment) => runs.filter(r => r.environmentName === e.name)
-  const check = async () => {
-    await refresh()
-    notify('已检查本地配置。健康状态取自最近执行结果，未向网关发送额外请求。')
+
+  const checkOne = async (env: TestEnvironment) => {
+    if (!env.baseUrl) {
+      notify(`环境「${env.name}」尚未配置 Base URL`)
+      return
+    }
+    setCheckingId(env.id)
+    setError('')
+    try {
+      const res = await api<{ health: TestEnvironment['health']; environment: TestEnvironment }>(
+        `/environments/${env.id}/health`,
+        jsonBody({}),
+      )
+      onChange(
+        environments.map((item) => (item.id === env.id ? res.environment : item)),
+        `${env.name}：${res.health?.message || '检测完成'}`,
+      )
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '连通性检测失败')
+    } finally {
+      setCheckingId(null)
+    }
   }
+
+  const checkAll = async () => {
+    setCheckingAll(true)
+    setError('')
+    try {
+      const res = await api<{ items: TestEnvironment[] }>('/environments/health-check', jsonBody({}))
+      const healthyCount = res.items.filter((e) => e.health?.healthy).length
+      const checkedCount = res.items.filter((e) => !!e.baseUrl).length
+      onChange(
+        res.items,
+        checkedCount
+          ? `网关连通性检测完成：${healthyCount}/${checkedCount} 个环境在线`
+          : '暂无已配置 Base URL 的环境可检测',
+      )
+      await refresh()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '批量检测失败')
+    } finally {
+      setCheckingAll(false)
+    }
+  }
+
+  const healthLabel = (e: TestEnvironment) => {
+    if (!e.baseUrl) return '待配置'
+    if (checkingId === e.id || checkingAll) return '检测中'
+    const h = e.health
+    if (!h) return '待检测'
+    if (h.status === 'healthy') return '通过'
+    if (h.status === 'degraded' || h.status === 'unreachable') return '失败'
+    return '待配置'
+  }
+
+  const healthText = (e: TestEnvironment) => {
+    if (!e.baseUrl) return '待配置'
+    if (checkingId === e.id || checkingAll) return '检测中…'
+    const h = e.health
+    if (!h) return '未检测'
+    if (h.status === 'healthy') return `在线${h.latencyMs ? ` · ${h.latencyMs}ms` : ''}`
+    if (h.status === 'degraded') return `异常${h.httpStatus ? ` · ${h.httpStatus}` : ''}`
+    if (h.status === 'unreachable') return '不可达'
+    return '待配置'
+  }
+
   if (editing) return <Frame desc="维护环境地址、认证和变量。"><EnvironmentEditor current={editing === 'new' ? undefined : editing} onCancel={() => setEditing(null)} onSaved={env => {
     onChange([...environments.filter(item => item.id !== env.id),env], '已保存环境「' + env.name + '」'); setSelected(env.id); setEditing(null)
   }} /></Frame>
-  const lastChecks = configured.map(e => history(e).find(r => !!r.finishedAt)).filter(Boolean)
-  return <Frame count={rows.length + ' 个环境'} onRefresh={check} actions={<Primary onClick={() => edit('new')} disabled={!!activating}>新增环境</Primary>}>
+  const probed = configured.filter((e) => !!e.health)
+  const onlineCount = probed.filter((e) => e.health?.healthy).length
+  const latencies = probed.map((e) => e.health?.latencyMs).filter((v): v is number => typeof v === 'number')
+  const avgLatency = latencies.length ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : null
+  return <Frame
+    count={rows.length + ' 个环境'}
+    onRefresh={() => void checkAll()}
+    actions={
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button type="button" className="btn" disabled={checkingAll || !configured.length} onClick={() => void checkAll()}>
+          {checkingAll ? '检测中…' : '检测连通性'}
+        </button>
+        <Primary onClick={() => edit('new')} disabled={!!activating}>新增环境</Primary>
+      </div>
+    }
+  >
     {error && <div className="form-error environment-error" role="alert">{error}</div>}
     <div className="stack-4"><div className="stats stats--3">
       <Stat label="已接入环境" value={configured.length} unit="个" foot={configured.map(e => e.name).join('、') || '尚未配置网关'} />
-      <Stat label="健康检查" value={percent(lastChecks.filter(r => r?.status === 'passed').length,lastChecks.length)} foot="按各环境最近一次测试结果统计" />
+      <Stat
+        label="网关健康检查"
+        value={probed.length ? percent(onlineCount, probed.length) : '待检测'}
+        foot={probed.length
+          ? `${onlineCount}/${probed.length} 个网关在线${avgLatency !== null ? ` · 平均 ${avgLatency} ms` : ''}`
+          : '点击右上角「检测连通性」实时探测网关'}
+      />
       <Stat label="变量集" value={rows.filter(e => e.variables.length).length} unit="套" foot={'共 ' + rows.reduce((n,e) => n + e.variables.length,0) + ' 个变量'} />
-    </div><div className="card"><div className="toolbar"><span className="card__title" style={{fontSize:'var(--fs-md)'}}>环境列表</span><span className="grow"/><span className="xs muted">按最近执行时间排序</span></div>
-      <Table view="envs" empty={!rows.length ? '暂无环境' : undefined}>{[...rows].sort((a,b) => (history(b)[0]?.startedAt || '').localeCompare(history(a)[0]?.startedAt || '')).map(e => {
+    </div><div className="card"><div className="toolbar"><span className="card__title" style={{fontSize:'var(--fs-md)'}}>环境列表</span><span className="grow"/><span className="xs muted">健康状态来自真实网关连通性探测（与单条用例失败解耦）</span></div>
+      <Table view="envs" empty={!rows.length ? '暂无环境' : undefined}>{[...rows].sort((a,b) => Number(b.isActive) - Number(a.isActive) || (history(b)[0]?.startedAt || '').localeCompare(history(a)[0]?.startedAt || '')).map(e => {
         const records = history(e)
         const last = records[0]
-        return <tr key={e.id} className="clickable" onClick={() => setSelected(e.id)}><td><button className="link-name strong" onClick={() => edit(e)}>{e.name}</button><span className="sub">{e.isActive ? '已激活 · ' : ''}{authLabels[e.authType] || e.authType}</span></td>
-          <td className="mono" title={e.baseUrl}>{e.baseUrl.replace(/^https?:\/\//,'') || '未配置'}</td><td><Tag value={!e.baseUrl ? '待配置' : !last ? '未执行' : last.status === 'passed' ? '通过' : last.finishedAt ? '失败' : '执行中'} /></td>
-          <td className="num">{cases.filter(c => c.enabled && (!c.environmentId || c.environmentId === e.id)).length}</td><td className="small muted" title={formatDate(last?.startedAt)}>{last ? formatDate(last.startedAt).slice(11,16) : '—'}</td><td><Bar value={percent(records.length,runs.length)} /></td>
-          <td className="actions"><button className="btn--link small" onClick={() => setSelected(e.id)}>变量</button><button className="btn--link small" onClick={() => edit(e)}>编辑</button>{!e.isActive && <button className="btn--link small" disabled={!!activating} onClick={() => void activate(e)}>激活</button>}</td>
+        const h = e.health
+        return <tr key={e.id} className="clickable" onClick={() => setSelected(e.id)}><td><button className="link-name strong" onClick={(ev) => { ev.stopPropagation(); edit(e) }}>{e.name}</button><span className="sub">{e.isActive ? '已激活 · ' : ''}{authLabels[e.authType] || e.authType}</span></td>
+          <td className="mono" title={e.baseUrl}>{e.baseUrl.replace(/^https?:\/\//,'') || '未配置'}</td>
+          <td title={h ? `${h.message}（${formatDate(h.checkedAt)}）` : '点击右侧「检测」探测真实网关连通性'}>
+            <Tag value={healthLabel(e)} />
+            <div className="xs muted" style={{ marginTop: 2 }}>{healthText(e)}</div>
+          </td>
+          <td className="num">{cases.filter(c => c.enabled && (!c.environmentId || c.environmentId === e.id)).length}</td>
+          <td className="small muted" title={last ? `${last.name} · ${formatDate(last.startedAt)}` : '尚无测试执行'}>{last ? `${formatDate(last.startedAt).slice(11,16)} · ${last.status === 'passed' ? '通过' : last.finishedAt ? '失败' : '执行中'}` : '—'}</td>
+          <td><Bar value={percent(records.length,runs.length)} /></td>
+          <td className="actions">
+            {e.baseUrl && <button className="btn--link small" disabled={checkingId === e.id || checkingAll} onClick={(ev) => { ev.stopPropagation(); void checkOne(e) }}>{checkingId === e.id ? '检测中' : '检测'}</button>}
+            <button className="btn--link small" onClick={(ev) => { ev.stopPropagation(); setSelected(e.id) }}>变量</button>
+            <button className="btn--link small" onClick={(ev) => { ev.stopPropagation(); edit(e) }}>编辑</button>
+            {!e.isActive && <button className="btn--link small" disabled={!!activating} onClick={(ev) => { ev.stopPropagation(); void activate(e) }}>激活</button>}
+          </td>
         </tr>
       })}</Table>
     </div>
-    {current && <div className="split split--wide"><div className="card"><div className="card__head"><div><div className="card__title">{current.name} · 变量集</div><div className="card__sub">执行时按环境注入，可被用例局部变量覆盖</div></div><span className="grow"/><button className="btn btn--sm" onClick={() => edit(current)}>添加变量</button></div>
-      <ul className="list">{current.variables.map(v => <li key={v.name}><span className="t">{v.name}</span><span className="small muted">{v.secret ? (v.hasSecret ? '敏感变量 · 已加密托管' : '敏感变量 · 待配置') : '环境变量'}</span></li>)}</ul>
+    {current && <div className="split split--wide"><div className="card"><div className="card__head"><div><div className="card__title">{current.name} · 变量集</div><div className="card__sub">执行与接口 Authorize 调试时均可直接引用</div></div><span className="grow"/><button className="btn btn--sm" onClick={() => edit(current)}>编辑变量</button></div>
+      <ul className="list">{current.variables.map(v => <li key={v.name}><span className="t"><strong>{v.name}</strong>{!v.secret && v.value ? <span className="mono">{v.value}</span> : null}</span><span className="small muted">{v.secret ? (v.hasSecret ? '敏感变量 · 已加密托管' : '敏感变量 · 待配置') : '普通变量'}</span></li>)}</ul>
       {!current.variables.length && <Empty>尚未添加变量</Empty>}</div>
-      <div className="card"><div className="card__head"><div className="card__title">健康检查</div><span className="grow"/><span className="small muted">最近执行</span></div><ul className="list">{history(current).slice(0,5).map(r => <li key={r.id}><a className="t" href={'#/report-detail/'+r.id}>{r.name}<span>{formatDate(r.startedAt)}</span></a><Tag value={r.status === 'passed' ? '通过' : r.finishedAt ? '失败' : '执行中'} /></li>)}</ul>{!history(current).length && <Empty>尚无执行记录</Empty>}</div>
+      <div className="card">
+        <div className="card__head">
+          <div>
+            <div className="card__title">{current.name} · 网关连通性与最近执行</div>
+            <div className="card__sub">
+              {current.health
+                ? `${current.health.message}（${formatDate(current.health.checkedAt)}）`
+                : current.baseUrl ? '尚未探测网关连通性' : '请先配置 Base URL'}
+            </div>
+          </div>
+          <span className="grow"/>
+          {current.baseUrl && (
+            <button type="button" className="btn btn--sm" disabled={checkingId === current.id || checkingAll} onClick={() => void checkOne(current)}>
+              {checkingId === current.id ? '检测中…' : '立即检测'}
+            </button>
+          )}
+        </div>
+        <ul className="list">
+          {history(current).slice(0,5).map(r => <li key={r.id}><a className="t" href={'#/report-detail/'+r.id}>{r.name}<span>最近测试报告 · {formatDate(r.startedAt)}</span></a><Tag value={r.status === 'passed' ? '通过' : r.finishedAt ? '失败' : '执行中'} /></li>)}
+        </ul>
+        {!history(current).length && <Empty>尚无测试执行记录</Empty>}
+      </div>
     </div>}
     </div>
   </Frame>

@@ -304,6 +304,7 @@ def ensure_schema(engine: Engine) -> None:
             "skipped_count": "INTEGER NOT NULL DEFAULT 0",
             "allure_status": "TEXT NOT NULL DEFAULT 'pending'",
             "allure_error": "TEXT",
+            "context_json": "TEXT",
         },
         "case_drafts": {
             "project_id": "TEXT NOT NULL DEFAULT 'default'",
@@ -326,6 +327,7 @@ def ensure_schema(engine: Engine) -> None:
         "environments": {
             "project_id": "TEXT NOT NULL DEFAULT 'default'",
             "variables_json": "TEXT NOT NULL DEFAULT '[]'",
+            "health_json": "TEXT",
             "updated_at": "TEXT",
         },
         "specs": {

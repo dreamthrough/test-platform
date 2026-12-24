@@ -569,11 +569,16 @@ def apply_proposal(
             save_environment_secrets(
                 connection, env["id"], secret_variables={TOKEN_VARIABLE: token}, updated_by=user_id
             )
+        context_json = (
+            json.dumps(env_payload["execution_context"], ensure_ascii=False)
+            if env_payload.get("execution_context")
+            else None
+        )
         connection.execute(
             """INSERT INTO runs
-               (id, project_id, created_by, status, case_total, environment_name, started_at, name, kind, skipped_count)
-               VALUES (?, ?, ?, 'queued', 1, ?, ?, ?, 'cases', 0)""",
-            (verify_run_id, project_id, user_id, env["name"], now_str, f"自愈复测 · {updated_case['name']}"),
+               (id, project_id, created_by, status, case_total, environment_name, started_at, name, kind, skipped_count, context_json)
+               VALUES (?, ?, ?, 'queued', 1, ?, ?, ?, 'cases', 0, ?)""",
+            (verify_run_id, project_id, user_id, env["name"], now_str, f"自愈复测 · {updated_case['name']}", context_json),
         )
         connection.execute(
             """UPDATE healing_proposals

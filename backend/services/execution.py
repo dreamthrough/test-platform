@@ -19,7 +19,7 @@ from ..environment_login import (
     is_login_route,
     login_variables,
 )
-from ..pytest_harness.diagnostics import preflight_issues
+from ..pytest_harness.diagnostics import preflight_issues, redact_text
 from ..pytest_harness.variables import VariableError, resolve_auth
 from .allure import allure_report_info
 from .openapi import response_business_codes, security_schemes_from_document
@@ -27,6 +27,276 @@ from .secrets import resolve_runtime_secrets
 
 
 LEGACY_CASE_RUN_NAME = "接口回归计划"
+ACCOUNT_VAR_CANDIDATES = (ACCOUNT_VARIABLE, "account", "username", "email", "phone", "mobile")
+PASSWORD_VAR_CANDIDATES = (PASSWORD_VARIABLE, "password")
+SENSITIVE_KEY_MARKERS = ("password", "passwd", "token", "secret", "apikey", "api_key", "cookie", "credential")
+
+
+def _mask_secret_value(value: str | None) -> str:
+    text = str(value or "")
+    if not text:
+        return "未配置"
+    return f"••••••••（已脱敏，共 {len(text)} 位）"
+
+
+def _is_sensitive_name(name: str) -> bool:
+    lowered = name.lower()
+    return any(marker in lowered for marker in SENSITIVE_KEY_MARKERS)
+
+
+def build_run_execution_context(
+    env,
+    *,
+    variables: dict[str, str],
+    secret_names: list[str] | set[str],
+    auth: dict[str, Any],
+    timeout_seconds: int = 10,
+    needs_login: bool = False,
+    login_path: str | None = None,
+    has_token: bool = False,
+    is_snapshot: bool = True,
+) -> dict[str, Any]:
+    """Build a redacted, structured snapshot of the environment, credentials, and variables used in a run."""
+    secret_set = set(secret_names)
+    secret_values = [str(variables[k]) for k in secret_set if k in variables and str(variables[k])]
+    for auth_key in ("token", "password", "clientSecret", "apiKey"):
+        raw = auth.get(auth_key)
+        if raw:
+            secret_values.append(str(raw))
+
+    auth_type = str(env["auth_type"] or "none")
+    account_info: dict[str, Any] = {"configured": False, "value": None, "masked": None, "source": None, "secret": False}
+    password_info: dict[str, Any] = {"configured": False, "masked": None, "source": None}
+
+    if auth_type == "basic" and str(auth.get("username") or "").strip():
+        raw_user = str(auth["username"]).strip()
+        redacted_user = redact_text(raw_user, secret_values)
+        is_redacted = redacted_user != raw_user
+        account_info = {
+            "configured": True,
+            "value": None if is_redacted else redacted_user,
+            "masked": _mask_secret_value(raw_user) if is_redacted else None,
+            "source": "basic.username",
+            "secret": is_redacted,
+        }
+    elif auth_type == "oauth2" and str(auth.get("clientId") or "").strip():
+        raw_client = str(auth["clientId"]).strip()
+        redacted_client = redact_text(raw_client, secret_values)
+        is_redacted = redacted_client != raw_client
+        account_info = {
+            "configured": True,
+            "value": None if is_redacted else redacted_client,
+            "masked": _mask_secret_value(raw_client) if is_redacted else None,
+            "source": "oauth2.clientId",
+            "secret": is_redacted,
+        }
+    else:
+        for key in ACCOUNT_VAR_CANDIDATES:
+            raw_val = variables.get(key)
+            if isinstance(raw_val, str) and raw_val.strip():
+                is_sec = key in secret_set or _is_sensitive_name(key)
+                redacted_val = redact_text(raw_val, secret_values)
+                if is_sec or redacted_val != raw_val:
+                    account_info = {
+                        "configured": True,
+                        "value": None,
+                        "masked": _mask_secret_value(raw_val),
+                        "source": key,
+                        "secret": True,
+                    }
+                else:
+                    account_info = {
+                        "configured": True,
+                        "value": redacted_val,
+                        "masked": None,
+                        "source": key,
+                        "secret": False,
+                    }
+                break
+
+    if auth_type == "basic" and str(auth.get("password") or ""):
+        password_info = {
+            "configured": True,
+            "masked": _mask_secret_value(str(auth["password"])),
+            "source": "basic.password",
+        }
+    elif auth_type == "oauth2" and str(auth.get("clientSecret") or ""):
+        password_info = {
+            "configured": True,
+            "masked": _mask_secret_value(str(auth["clientSecret"])),
+            "source": "oauth2.clientSecret",
+        }
+    else:
+        for key in PASSWORD_VAR_CANDIDATES:
+            raw_val = variables.get(key)
+            if isinstance(raw_val, str) and raw_val.strip():
+                password_info = {
+                    "configured": True,
+                    "masked": _mask_secret_value(raw_val),
+                    "source": key,
+                }
+                break
+
+    token_configured = bool(has_token or variables.get(TOKEN_VARIABLE) or auth.get("token"))
+    if needs_login:
+        token_source = "auto_login"
+    elif variables.get(TOKEN_VARIABLE):
+        token_source = "env_variable"
+    elif auth.get("token"):
+        token_source = "auth_config"
+    else:
+        token_source = "none"
+
+    declared_defs: list[dict[str, Any]] = []
+    try:
+        declared_defs = json.loads(env["variables_json"] or "[]")
+    except (TypeError, ValueError, KeyError):
+        declared_defs = []
+    declared_order = [item["name"] for item in declared_defs if isinstance(item, dict) and item.get("name")]
+    declared_secret = {item["name"] for item in declared_defs if isinstance(item, dict) and item.get("secret")}
+    all_keys = list(dict.fromkeys([*declared_order, *variables.keys()]))
+    var_items: list[dict[str, Any]] = []
+    for key in all_keys:
+        is_sec = key in secret_set or key in declared_secret or _is_sensitive_name(key)
+        raw_val = variables.get(key)
+        configured = isinstance(raw_val, str) and bool(raw_val.strip())
+        if is_sec:
+            var_items.append({
+                "name": key,
+                "secret": True,
+                "configured": configured,
+                "value": None,
+                "masked": _mask_secret_value(raw_val) if configured else "未配置",
+            })
+        else:
+            val_str = str(raw_val or "")
+            redacted = redact_text(val_str, secret_values)
+            var_items.append({
+                "name": key,
+                "secret": False,
+                "configured": bool(val_str.strip()),
+                "value": redacted,
+                "masked": None,
+            })
+
+    return {
+        "isSnapshot": is_snapshot,
+        "environmentId": env["id"] if "id" in env.keys() else None,
+        "environmentName": env["name"],
+        "baseUrl": env["base_url"],
+        "authType": auth_type,
+        "timeoutSec": timeout_seconds,
+        "account": account_info,
+        "password": password_info,
+        "authSummary": {
+            "mode": auth_type,
+            "autoLoginExecuted": bool(needs_login),
+            "autoLoginPath": login_path if needs_login else None,
+            "tokenConfigured": token_configured,
+            "tokenSource": token_source,
+            "apiKeyName": auth.get("apiKeyName") if auth_type in ("api_key_header", "api_key_query") else None,
+            "apiKeyConfigured": bool(auth.get("apiKey")) if auth_type in ("api_key_header", "api_key_query") else False,
+            "tokenUrl": auth.get("tokenUrl") if auth_type == "oauth2" else None,
+        },
+        "variables": var_items,
+    }
+
+
+def build_fallback_execution_context(connection, project_id: str, environment_name: str) -> dict[str, Any] | None:
+    """Build a read-only fallback context from current environment config for legacy runs without context_json."""
+    env = connection.execute(
+        "SELECT * FROM environments WHERE project_id=? AND name=? ORDER BY is_active DESC LIMIT 1",
+        (project_id, environment_name),
+    ).fetchone()
+    if not env:
+        return None
+    secret_rows = connection.execute(
+        "SELECT kind, key_name FROM environment_secrets WHERE environment_id=?",
+        (env["id"],),
+    ).fetchall()
+    stored_auth_keys = {row["key_name"] for row in secret_rows if row["kind"] == "auth"}
+    stored_var_keys = {row["key_name"] for row in secret_rows if row["kind"] == "variable"}
+
+    try:
+        declared_defs = json.loads(env["variables_json"] or "[]")
+    except (TypeError, ValueError):
+        declared_defs = []
+
+    non_secret_vars: dict[str, str] = {}
+    declared_secret: set[str] = set()
+    for item in declared_defs:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        name = str(item["name"])
+        if item.get("secret"):
+            declared_secret.add(name)
+        else:
+            non_secret_vars[name] = str(item.get("value") or "")
+
+    auth_type = str(env["auth_type"] or "none")
+    account_info: dict[str, Any] = {"configured": False, "value": None, "masked": None, "source": None, "secret": False}
+    password_info: dict[str, Any] = {"configured": False, "masked": None, "source": None}
+
+    for key in ACCOUNT_VAR_CANDIDATES:
+        val = non_secret_vars.get(key, "")
+        if val.strip() and not _is_sensitive_name(key):
+            account_info = {"configured": True, "value": val, "masked": None, "source": key, "secret": False}
+            break
+    if not account_info["configured"]:
+        for key in ACCOUNT_VAR_CANDIDATES:
+            if key in stored_var_keys:
+                account_info = {"configured": True, "value": None, "masked": "已托管密钥（已脱敏）", "source": key, "secret": True}
+                break
+
+    for key in PASSWORD_VAR_CANDIDATES:
+        if key in stored_var_keys:
+            password_info = {"configured": True, "masked": "••••••••（已托管密钥，已脱敏）", "source": key}
+            break
+        val = non_secret_vars.get(key, "")
+        if val.strip():
+            password_info = {"configured": True, "masked": _mask_secret_value(val), "source": key}
+            break
+    if not password_info["configured"] and auth_type == "basic" and "password" in stored_auth_keys:
+        password_info = {"configured": True, "masked": "••••••••（已托管密钥，已脱敏）", "source": "basic.password"}
+
+    var_items: list[dict[str, Any]] = []
+    for item in declared_defs:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        key = str(item["name"])
+        is_sec = bool(item.get("secret")) or _is_sensitive_name(key)
+        if is_sec:
+            if key in stored_var_keys:
+                var_items.append({"name": key, "secret": True, "configured": True, "value": None, "masked": "已托管密钥（已脱敏）"})
+            elif not item.get("secret") and non_secret_vars.get(key, "").strip():
+                var_items.append({"name": key, "secret": True, "configured": True, "value": None, "masked": _mask_secret_value(non_secret_vars[key])})
+            else:
+                var_items.append({"name": key, "secret": True, "configured": False, "value": None, "masked": "运行时会话提供（未保存快照）"})
+        else:
+            val = non_secret_vars.get(key, "")
+            var_items.append({"name": key, "secret": False, "configured": bool(val.strip()), "value": val, "masked": None})
+
+    return {
+        "isSnapshot": False,
+        "environmentId": env["id"],
+        "environmentName": env["name"],
+        "baseUrl": env["base_url"],
+        "authType": auth_type,
+        "timeoutSec": 10,
+        "account": account_info,
+        "password": password_info,
+        "authSummary": {
+            "mode": auth_type,
+            "autoLoginExecuted": False,
+            "autoLoginPath": None,
+            "tokenConfigured": TOKEN_VARIABLE in stored_var_keys or "token" in stored_auth_keys,
+            "tokenSource": "env_variable" if TOKEN_VARIABLE in stored_var_keys else ("auth_config" if "token" in stored_auth_keys else "none"),
+            "apiKeyName": None,
+            "apiKeyConfigured": "apiKey" in stored_auth_keys,
+            "tokenUrl": None,
+        },
+        "variables": var_items,
+    }
 
 
 def case_run_name(first_case_name: str, case_total: int) -> str:
@@ -53,12 +323,23 @@ def run_summary_wire(row, first_result_name=None, first_result_method=None) -> d
             **allure_report_info(row["id"], row)}
 
 
-def run_wire(row) -> dict[str, Any]:
+def run_wire(row, fallback_context: dict[str, Any] | None = None) -> dict[str, Any]:
     results = json.loads(row["results_json"])
     first_result = results[0] if results else {}
     for result in results:
         add_report_diagnostics(result)
-    return {**run_summary_wire(row, first_result.get("name"), first_result.get("method")), "results": results}
+    execution_context = None
+    if "context_json" in row.keys() and row["context_json"]:
+        try:
+            execution_context = json.loads(row["context_json"])
+        except (TypeError, ValueError):
+            execution_context = None
+    if execution_context is None and fallback_context is not None:
+        execution_context = fallback_context
+    wire = {**run_summary_wire(row, first_result.get("name"), first_result.get("method")), "results": results}
+    if execution_context is not None:
+        wire["executionContext"] = execution_context
+    return wire
 
 
 def request_contract(endpoint_params, body):
@@ -126,9 +407,47 @@ def attach_run_definitions(connection, cases, rows):
             request["loginEndpoint"] = True
 
 
+_PRIMARY_LOGIN_PATH = re.compile(r"^/(?:api(?:/v\d+)?/)?(?:auth/)?(?:login|sign-in|signin)/?$", re.IGNORECASE)
+
+
+def _select_login_definition(
+    definitions: list[tuple[str, dict[str, Any]]],
+    target_paths: list[str],
+) -> tuple[str, dict[str, Any]] | None:
+    if len(definitions) == 1:
+        return definitions[0]
+    if not definitions:
+        return None
+    # 1. If all target requests share a subsystem prefix matching a dedicated login endpoint
+    #    (e.g. /api/logistics/* -> /api/logistics/login or /api/admin/* -> /api/admin/login), pick it.
+    clean_targets = [p for p in target_paths if isinstance(p, str) and p.startswith("/")]
+    if clean_targets:
+        prefix_matches = []
+        for path, schema in definitions:
+            parent = path.rstrip("/").rsplit("/", 1)[0]
+            if parent and parent not in {"", "/api", "/auth", "/api/auth"}:
+                if all(tp == parent or tp.startswith(parent + "/") for tp in clean_targets):
+                    prefix_matches.append((path, schema))
+        if len(prefix_matches) == 1:
+            return prefix_matches[0]
+    # 2. Otherwise prefer the primary/standard auth login path (e.g. /api/auth/login, /auth/login, /login)
+    #    over subsystem login routes such as /api/logistics/login.
+    primary = [item for item in definitions if _PRIMARY_LOGIN_PATH.fullmatch(item[0])]
+    if len(primary) == 1:
+        return primary[0]
+    return None
+
+
 def login_endpoint_for_run(connection, requests):
     candidates = []
-    for spec_id in sorted({step["authSpecId"] for step in requests}):
+    paths_by_spec: dict[Any, list[str]] = {}
+    for step in requests:
+        spec_id = step["authSpecId"]
+        paths_by_spec.setdefault(spec_id, [])
+        if step.get("path"):
+            paths_by_spec[spec_id].append(str(step["path"]))
+
+    for spec_id in sorted(paths_by_spec):
         definitions = []
         for row in connection.execute("""SELECT DISTINCT e.id,e.path,e.body_json,e.params_json FROM endpoints e
             LEFT JOIN spec_endpoints se ON se.endpoint_id=e.id
@@ -140,9 +459,10 @@ def login_endpoint_for_run(connection, requests):
                     param.get("required") for param in json.loads(row["params_json"])):
                 continue
             definitions.append((row["path"], body.get("schema") or {}))
-        if len(definitions) != 1:
+        chosen = _select_login_definition(definitions, paths_by_spec[spec_id])
+        if chosen is None:
             raise HTTPException(422, f"自动登录未执行：接口文档未找到唯一的 JSON 登录接口，请在环境中填写 {TOKEN_VARIABLE}")
-        candidates.extend(definitions)
+        candidates.append(chosen)
     path, schema = candidates[0]
     if any(candidate != (path, schema) for candidate in candidates[1:]):
         raise HTTPException(422, f"所选用例需要不同的登录接口，请分开运行或为当前环境填写 {TOKEN_VARIABLE}")
@@ -168,6 +488,7 @@ class PreparedRunEnvironment:
     protected: bool
     needs_login: bool
     token: str | None
+    env_snapshot: dict[str, Any]
     credentials: tuple[str, str] | None = None
     login_path: str | None = None
     login_schema: dict[str, Any] | None = None
@@ -264,6 +585,13 @@ def prepare_run_environment(
         protected=bool(protected),
         needs_login=needs_login,
         token=token,
+        env_snapshot={
+            "id": env["id"],
+            "name": env["name"],
+            "base_url": env["base_url"],
+            "auth_type": env["auth_type"],
+            "variables_json": env["variables_json"],
+        },
         credentials=credentials,
         login_path=login_path,
         login_schema=login_schema,
@@ -292,11 +620,23 @@ def finalize_run_environment(prepared: PreparedRunEnvironment) -> tuple[dict[str
         if TOKEN_VARIABLE not in secret_names:
             secret_names.append(TOKEN_VARIABLE)
 
+    execution_context = build_run_execution_context(
+        prepared.env_snapshot,
+        variables=variables,
+        secret_names=secret_names,
+        auth=prepared.auth,
+        timeout_seconds=prepared.timeout_seconds,
+        needs_login=prepared.needs_login,
+        login_path=prepared.login_path,
+        has_token=bool(token),
+        is_snapshot=True,
+    )
     env_payload = {
         "base_url": prepared.base_url,
         "auth": prepared.auth,
         "variables": variables,
         "secret_variables": secret_names,
         "timeout": prepared.timeout_seconds,
+        "execution_context": execution_context,
     }
     return env_payload, token

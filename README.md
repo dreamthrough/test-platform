@@ -1,134 +1,161 @@
-# 接口测试 Agent
+# API Test Agent（接口测试 Agent 工作台）
 
-面向测试工程师的本地 Web 工作台。前端使用 React/Vite，后端使用 FastAPI、SQLite 和 pytest。
+[![Version](https://img.shields.io/badge/version-1.0.0-2f8a6e)](./CHANGELOG.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.12+-3776ab)](./requirements.txt)
+[![React](https://img.shields.io/badge/React-19%20%2B%20Vite%206-61dafb)](./package.json)
 
-## 启动
+面向测试与研发团队的 **AI 驱动接口测试平台**。以 OpenAPI / Swagger 文档为单一事实来源，打通 **接口解析与鉴权识别 → 在线 Authorize 调试 → 规范驱动用例生成 → 依赖图谱与 AI 业务流编排 → 测试夹具造数清理 → pytest / Allure 报告与失败诊断自愈 → CI/CD 质量门禁** 的全生命周期闭环。
 
-首次启动安装依赖：
+支持 **单机本地快速启动（SQLite）** 与 **团队 Docker Compose 生产部署（PostgreSQL + 独立 Worker + Cron 定时调度）**。
+
+---
+
+## 核心特性
+
+### 1. OpenAPI / Swagger 智能导入与在线调试
+- **二步预检确认与自动去重**：支持本地 JSON / YAML 文件及在线 URL / Swagger UI 地址导入，导入前核对目标项目与重复接口统计，完整保留参数约束、响应示例与错误码说明。
+- **鉴权前置变量自动识别**：导入时自动分析文档中的 `BearerAuth`、`apiKey`（如 `X-Test-Key`）、`Basic`、`OAuth2` 方案与登录路由，检测当前环境缺失的前置变量（`login_account` / `login_password` / `access_token` / `x_test_key` 等）并一键补齐占位。
+- **Swagger-style `Authorize` 临时鉴权**：接口详情与单接口调试共享会话级临时鉴权，支持直接粘贴 Bearer Token、一键复用环境变量或通过账号密码临时登录换取 Token，不修改团队共享环境配置。
+- **OpenAPI 变更 Diff 与影响分析**：自动记录同名文档版本变更、标识破坏性改动并关联受影响用例一键回归。
+
+### 2. 规范驱动用例生成与通用断言引擎
+- **Schema 规则 + AI 混合生成**：支持正向、参数校验（含路径参数非法类型）、权限校验与文档错误码表全覆盖异常用例；具备跨分类同业务码去重与实时阶段日志流。
+- **项目级测试规范强制约束**：支持维护团队测试规范（命名格式、响应包裹 `$.data.*`、`$.code` 业务码校验等）并从 Agent 记忆一键同步，生成阶段自动校正断言路径，编辑器内实时校验合规性。
+- **多维断言引擎**：支持 JSONPath、响应头、响应耗时阈值（`latency_ms`）与 JSON Schema 断言。
+
+### 3. 依赖图谱、AI 业务流编排与测试夹具
+- **自动依赖图谱（DAG）**：基于 OpenAPI 路径与 Schema 自动解析接口上下游依赖与链路风险，支持选中节点筛选与点击路径跳转接口详情。
+- **AI 一句话生成业务流**：两阶段流式编排，自动补齐前置登录、推导变量提取指针（JSON Pointer）与步骤断言，预览后可直接保存或进入编排器微调。
+- **测试夹具可视化编排与试跑**：自动从项目 CRUD 接口发现配套 `Setup + Teardown` 模板一键创建，提供可视化步骤编排、`${setup.*}` 快捷引用芯片、在线 Dry-Run 试跑验证与参数化 JSON 数据集完整 CRUD。
+
+### 4. 测试环境、执行报告与 Agent 自愈闭环
+- **真实网关连通性健康检查**：一键探测环境网关连通性与延迟，与单条用例执行结果解耦；敏感变量与凭据采用服务端加密托管（只写不回显明文）。
+- **结构化报告 + 内嵌 Allure**：记录脱敏后的请求/响应证据与执行上下文快照，支持按类型筛选报告，并支持一键交由测试 Agent 自动归因分析。
+- **测试 Agent 与项目记忆（LangMem）**：支持自然语言查询、报告诊断、生成待验证草稿与人工确认后执行晋级；支持沉淀项目级测试规范与排错经验。
+- **团队多项目与 CI/CD 门禁**：内置 RBAC 权限管理（`Owner / QA / Dev / Viewer`）、多项目隔离、Cron 定时执行计划、飞书/企微/钉钉/Webhook 通知及 GitHub Actions / GitLab CI 触发脚本。
+
+---
+
+## 快速开始
+
+### 方式一：本地单机启动（推荐体验）
+
+前置环境：Node.js 20+、Python 3.12+（如需生成 Allure HTML 报告，需本机有 Java JRE）。
 
 ```bash
+# 1. 安装前端依赖
 npm install
+
+# 2. 创建 Python 虚拟环境并安装后端依赖
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-```
 
-在项目目录运行以下命令，一次启动工作台和 API 服务：
-
-```bash
+# 3. 构建前端并一键启动服务（默认 127.0.0.1:8000）
 npm start
 ```
 
-打开 [本地工作台](http://127.0.0.1:8000/)。首次运行会加载明确标注的订单服务示例接口，测试环境地址默认为空。配置测试环境地址后才可执行请求。
+打开浏览器访问 `http://127.0.0.1:8000/`。
 
-开发时需要热更新，可分别启动后端和前端，再打开 [开发预览](http://localhost:5173/)：
+开发模式（前后端热更新）：
 
 ```bash
+# 终端 1：启动后端 API
 .venv/bin/python -m uvicorn backend.main:app --reload
+
+# 终端 2：启动 Vite 前端开发服务器（http://localhost:5173）
 npm run dev
 ```
 
-## 团队 Docker Compose 部署（PostgreSQL + Worker + Cron Scheduler）
+### 方式二：团队 Docker Compose 部署（PostgreSQL + Worker + Scheduler）
 
-面向研发/测试团队共用部署时，默认开启账号认证（RBAC）、多项目隔离、服务端加密凭据托管、独立有界 Worker 队列与 Cron 定时调度器（`postgres` + `api` + `worker` + `scheduler`）：
+生产 / 团队共用部署默认开启账号登录（RBAC）、多项目隔离、服务端加密托管、独立执行队列与 Cron 定时调度：
 
 ```bash
 cp .env.example .env
-# 编辑 .env，务必替换 POSTGRES_PASSWORD 与 PLATFORM_SECRET_KEY，按需设置 PUBLIC_BASE_URL
+# 编辑 .env，务必修改 POSTGRES_PASSWORD 与 PLATFORM_SECRET_KEY，按需设置 PUBLIC_BASE_URL
 docker compose up -d --build
 ```
 
 启动后访问 `http://<server>:8000/`：
-1. 首次打开会引导创建系统管理员账号（也可通过 `.env` 中的 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 预置）。
-2. 在「团队与项目」创建项目空间、分配 `Owner / QA / Dev / Viewer` 成员权限并签发项目级 CI API 令牌（`pat_...`）。
-3. 在「测试环境」与「接入 AI」配置服务端加密托管的认证凭据、敏感变量和团队默认模型（只写不回显明文）。
-4. 在「执行计划」配置服务端共享计划：支持 5 段 Cron 表达式 + 时区定时回归、并发保护（`skip` / `queue`）、质量门禁通过率阈值、飞书/企微/钉钉/通用 Webhook 加密告警，以及一键复制 GitLab CI / GitHub Actions / curl 门禁脚本（`POST /api/ci/plans/{plan_id}/trigger`、`GET /api/ci/runs/{run_id}`、`POST /api/ci/specs/sync`）。
-5. 进阶测试引擎与自愈闭环（M3）：
-   - **通用断言引擎**：用例与业务流步骤支持配置 JSONPath、响应头、耗时阈值（`latency_ms`）和 JSON Schema 断言。
-   - **OpenAPI 变更 Diff**：每次导入或 CI 同步新版文档时自动记录新增/变更/移除与破坏性变更，并定位受影响用例支持一键回归（`GET /api/specs/diffs`）。
-   - **失败诊断与自愈复测**：对失败报告一键诊断区分「用例契约过期 / 疑似服务 Bug / 环境凭据问题」，支持接入项目/全局 AI 模型增强归因（强制禁止掩盖 5xx 异常），生成补丁 Diff 后可人工审批应用并自动触发复测（`POST /api/runs/{run_id}/diagnose`、`POST /api/healing/proposals/{id}/apply`）。
-   - **通用 Setup / Teardown 数据配方**：在「测试数据」配置可复用的前置造数（Setup，提取 `${setup.*}` 变量）与后置清理钩子（Teardown），并在「执行计划」绑定自动运行（`/api/recipes`）。
-   - **质量趋势与性能看板**：在「总览」面板展示每日通过率趋势、全局及接口级 P50/P95 延迟榜单、高频失败与不稳定（Flaky）用例识别（`GET /api/analytics/trends`）。
-6. 如需将本地历史 `.local/agent.sqlite3` 迁移至 PostgreSQL，运行：
+1. 首次访问会引导创建系统管理员账号（也可通过 `.env` 中的 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 预置）。
+2. 在「团队与项目」中管理项目成员与项目级 CI 令牌（`pat_...`）。
+3. 如需将本地历史 `.local/agent.sqlite3` 数据迁移至 PostgreSQL：
 
 ```bash
-.venv/bin/python scripts/migrate_sqlite_to_pg.py --target-url "postgresql://interface_test:<password>@127.0.0.1:5432/interface_test"
+.venv/bin/python scripts/migrate_sqlite_to_pg.py \
+  --target-url "postgresql://interface_test:<password>@127.0.0.1:5432/interface_test"
 ```
 
-## 当前流程
+---
 
-1. 从本地文件或在线 URL 导入 OpenAPI 3.x / Swagger 2.0 JSON、YAML。在线导入也支持带有同站点定义地址的 Swagger UI 页面，例如 FastAPI 的 `/docs`。
-2. 查看解析出的接口、生成正向、参数、权限和异常用例，或导入 JSON 数据集扩展正向场景。
-3. 在环境管理中创建环境并配置 Base URL、默认认证和环境变量。不同账号使用同一 Base URL 时，可以分别创建环境。
-4. 激活目标环境后运行测试。用例的「用例环境」默认为「不限」，也可指定只在某个环境中执行。
+## 技术架构
 
-接口用例和业务流的请求默认直连目标环境，包括 OAuth2 获取令牌。测试不会继承本机代理设置，HTTPS 仍会验证证书。
+```text
+├── src/                      # React 19 + TypeScript + Vite 前端工作台
+│   ├── InterfacesPage.tsx    # 接口管理、详情、Authorize 临时鉴权与 Diff
+│   ├── CasesPage.tsx         # 用例管理、规范合规检查与流式 AI 生成
+│   ├── FlowsPage.tsx         # 业务流程编排、AI 一句话生成与依赖图谱
+│   ├── DatasetsPage.tsx      # Setup/Teardown 测试夹具编排、试跑与数据集
+│   ├── EnvironmentPage.tsx   # 环境配置、加密变量托管与真实网关健康探测
+│   ├── AgentWorkbench.tsx    # 项目级测试 Agent 对话、记忆与任务计划确认
+│   └── RunReportDialog.tsx   # 结构化执行报告与内嵌 Allure 视图
+├── backend/                  # FastAPI + SQLAlchemy/Alembic + pytest 执行后端
+│   ├── routers/              # REST / 流式接口（specs/cases/flows/recipes/runs/plans/ci）
+│   ├── services/             # OpenAPI 解析、依赖图谱、执行准备、Diff、自愈诊断、通知
+│   ├── pytest_harness/       # pytest 动态执行器、通用断言引擎与脱敏诊断
+│   ├── db/                   # 数据库模型、连接封装与 Alembic 迁移脚本
+│   ├── prompts/              # 可自定义的用例生成与测试 Agent 提示词
+│   ├── worker.py             # 独立并发任务执行 Worker
+│   └── scheduler.py          # Cron 定时执行计划调度器
+├── deploy/                   # Docker 启动入口脚本
+├── scripts/                  # SQLite → PostgreSQL 迁移工具
+└── tests/                    # pytest 自动化回归测试套件
+```
 
-请求路径、路径参数、Query、请求头、JSON 请求体和流程步骤都可以用 `${变量名}` 引用当前环境中的值。例如在请求体中填写 `{"username": "${账号}", "password": "${密码}"}`，并在环境中为密码勾选「敏感值」。环境变量按文本替换，缺少引用的变量时，用例会在发出请求前失败并提示变量名。
+---
 
-导入 OpenAPI / Swagger 时，`securitySchemes` / `securityDefinitions` 中的 `apiKey` 认证方案会在接口详情和单接口调试中展示对应参数名与说明（例如 `X-Test-Key`）。调试接口时可以直接填写该认证参数，也可以填写 `${变量名}` 引用环境变量；敏感变量的值仍只保存在当前浏览器会话中。
+## 环境变量说明
 
-业务流中的步骤返回预期的 2xx 状态且响应含 `access_token` 或 `accessToken` 时（支持 JSON 根对象或 `data` 对象），后续步骤会使用该 Bearer 令牌。令牌只在本次流程中有效，不写入环境认证。步骤显式设置的 `Authorization` 优先；需要验证未认证请求时可选「不使用自动认证」。非标准响应结构可用「响应提取」和请求头显式传递令牌。
+完整配置模板见 [.env.example](./.env.example)：
 
-执行带 Bearer 认证的用例时，在当前环境选择「Bearer Token」，并在环境变量填写 `login_account` 和 `login_password`（密码设为敏感值）。执行器优先使用环境变量 `access_token`，也兼容手动填写的 Bearer Token。没有令牌时，会从同一接口文档查找唯一的 JSON 登录接口，并用环境凭据登录。新令牌会保存为当前浏览器会话中的敏感环境变量；测试报告只显示脱敏信息。预期未认证的用例不触发自动登录。
-
-用例默认按接口 Schema 在本地生成。使用模型时，从左下角「接入AI」选择已登录订阅的 Codex CLI、Claude Code，或填写兼容 Chat Completions 的 Base URL、模型 ID 和 API Key。点击「测试并保存」，再在单接口或批量用例生成窗口勾选 AI。连接测试只发送一条简短消息。勾选 AI 后，可以给本轮补充条件并上传一个不超过 32 KB 的 UTF-8 文本参考文件。补充条件、附件和所选接口定义会发给配置的模型。API Key 仅存在当前浏览器的本地配置，不写入后端；共享设备使用后可点击「清除」。
-
-批量使用 AI 时，可以只描述测试需求或上传参考文件，接口留空。模型先根据项目接口目录匹配相关接口，再使用匹配接口的完整定义生成，结果会追加到用例库。手动选了接口时，以勾选范围为准。用例生成和接口匹配提示词在 [backend/prompts/create_testcase.md](backend/prompts/create_testcase.md)，保存后下一次 AI 生成会读取新内容。
-
-「项目对话」的角色、回答规则和输出要求在 [backend/prompts/project_agent.md](backend/prompts/project_agent.md)。修改后，下一条对话会读取新内容，无需重启。实时项目数据、可查询范围和运行校验由后端负责。
-
-
-### 商城有效 SKU 与订单业务流
-
-当用户明确要求自动发现有效商品/SKU 并创建订单业务流时，Agent 先依据同一份已导入 OpenAPI 文档核实地址、购物车、商品列表、商品详情、加购、创建订单和订单查询接口及其成功 Schema/业务码；缺少接口或契约字段时会停止并说明缺项，不凭空造接口。运行时先读取当前账号地址和购物车，再分页查找在售商品、验证 SKU 库存并排除购物车中已有或本轮重复的 SKU；加购成功后使用响应中真实的 `cartItemId`，订单只引用本轮创建的购物车项，并用幂等键保护创建请求。随后校验订单号、商品明细和 `PENDING_PAYMENT` 状态；默认不支付。写请求不做网络失败后的自动重发；只有明确识别的可恢复业务拒绝（例如候选 SKU 已下架）才会换候选，次数受候选页数和商品检查数限制。没有有效地址/SKU、业务码异常或订单明细不符时立即停止，失败草稿不进入正式库。
-
-此流程作为完整业务流草稿存档，报告逐步展示筛选、排除、变量取值依据、HTTP/业务码和最终断言，但不保存地址、电话等接口响应正文。测试会使用单独隔离的数据目录；项目自测只连接本地模拟商城，不访问真实商城。
-
-### Agent 任务与确认
-
-后端使用 `backend/agent_workbench.py` 中的 `classify_intent` 做规则分类。先保护引号内的资产名，统一大小写，去掉标点和常见请求前缀。先检查报告分析、执行记录查询、仅规划等表达，再匹配执行和生成指令。无法明确识别时按查询处理。只有少数追问会参考最近一条用户消息，例如在询问自动造数步骤后说「按计划实施」。附件和模型回复不能授权执行。
-
-本机可调用 `POST /api/ai/intent`，提交 `{"goal":"创建订单用例的执行记录"}` 或同时传入 `history`。此接口只返回 `intent` 和 `description`，无需配置模型，不生成草稿、任务或执行记录。实际对话仍使用 `POST /api/ai/chat`。
-
-| 识别结果 | 示例 | 对话处理方式 |
+| 变量名 | 默认值 | 说明 |
 | --- | --- | --- |
-| `query` | 创建订单用例执行结果 | 查询项目或回答问题 |
-| `analyze_report` | 分析登录失败原因 | 读取报告和失败证据 |
-| `plan_test` | 自动造数如何实现，先说步骤 | 给出方案 |
-| `generate_draft` | 生成下单用例，先不要执行 | 生成草稿，等待验证确认 |
-| `run_existing` | 运行「登录后创建订单」用例 | 匹配已有资产，由用户选择并确认计划 |
+| `APP_PORT` | `8000` | Web 与 API 服务端口 |
+| `DATABASE_URL` | 本地 SQLite | 团队部署使用 PostgreSQL 连接串 |
+| `PLATFORM_SECRET_KEY` | 本地随机 | 生产必填（≥32 字符），用于会话签名与环境/AI 密钥加密存储 |
+| `AUTH_REQUIRED` | 本地 `false` / Docker `true` | 是否强制开启用户登录与 RBAC 校验 |
+| `PUBLIC_BASE_URL` | `http://localhost:8000` | CI 回调与 Webhook 告警中使用的报告访问基址 |
+| `CORS_ORIGINS` | `http://localhost:8000` | 允许的前端跨域来源（逗号分隔） |
+| `MAX_CONCURRENT_RUNS` | `4` | Worker 最大并发执行数 |
+| `SCHEDULER_POLL_SECONDS` | `15` | Cron 调度器轮询间隔（秒） |
+| `ALLURE_COMMAND` | 自动检测 | 自定义 Allure CLI 可执行文件路径 |
 
-模型参与对话、用例生成和资产建议。测试执行由后端核对计划版本、指纹、环境和变量，确认通过后以事务绑定唯一运行记录。自然语言边界通过回归用例维护。
+---
 
-#### 失败自愈和自动复测
+## 安全与隐私设计
 
-经确认的 Agent 计划使用 `safe-read-v1`。一个读取请求最多发送两次，首次异常后等待 250 毫秒再发送一次。恢复不会修改断言、重跑整条流程或增加报告用例数。手动单接口执行沿用原流程。
+- **凭据不落明文**：环境敏感变量、AI 模型 API Key 与 Webhook URL 均在服务端加密托管，接口只返回配置状态不回显明文；临时 `Authorize` 凭据仅存于当前浏览器会话（`sessionStorage`）。
+- **报告与记忆全链路脱敏**：请求头中的 `Authorization`、Cookie、密码字段与敏感变量值在结构化报告、Allure 附件、Agent 诊断及 LangMem 记忆中均自动脱敏。
+- **不上传本地运行数据**：`.gitignore` 默认排除 `.local/`、`.env`、`*.sqlite3`、`*.key`、`*.pem` 与构建产物。
 
-- GET、HEAD、OPTIONS 遇到连接中断、超时或意外的 HTTP 502、503、504 时可复测一次。预期状态本身为这些网关错误的负向测试不启用此策略。认证失败、证书错误、普通 404 和普通业务断言失败不自动重试。
-- 商城造数流程可重查当前账号的空地址列表。筛选商品最多 5 页、50 个候选。仅当加购明确返回 HTTP 200 且业务码 20002，或 HTTP 409 且业务码 30002，才会换 SKU 再加购一次。无可用候选或再次失败时停止。
-- 本轮创建的订单详情返回 HTTP 404，或预期 HTTP 状态下返回业务码 10031 时，仅用同一个订单号重查，仍须通过订单号、状态和商品明细校验。创建订单返回业务码 10031 按失败处理。创建订单、支付、取消等写请求遇到网络异常不会自动重发。
-- 串联流程前置步骤失败后跳过依赖步骤。任务卡汇总恢复情况，报告的「结构化明细」和 Allure 附件展示触发原因、尝试结果与最终结论。报告分析可读取精简的恢复证据。只有验证通过的草稿会入库。
+---
 
-#### 操作步骤
+## 测试与校验
 
-- 「分析报告」「自动造数先说步骤」只查询和解释。「只设计订单测试用例，先不执行」保存草稿。「只给方案，不保存」仅在对话中回答。
-- 「运行登录后创建订单这条用例」优先匹配已有资产。无模型时也可选择已有用例或套件。无匹配时由用户手动选择，默认不跑全量。
-- 点击「生成执行计划」或「生成验证计划」，检查目标环境、纳入和排除项、流程顺序、断言和可能写入数据的步骤。提交前可以调整计划或取消任务。草稿验证按原批次进行，确认验证同时授权通过项入库。
-- 点击确认后，服务端按计划版本复核激活环境、会话配置版本和用例内容。预检通过才会排队。再次确认同一版本会找回原运行。缺少变量时到环境管理补齐，配置变化后重新生成计划。
-- 「任务历史」展示本机工作区最近 100 条任务。清空对话不会删除任务。刷新或断线后，先查询任务状态和关联报告，避免重新发起同一个业务操作。运行凭据只在确认时提交给执行服务，任务表不保存凭据。请勿在对话、用例名或路径中填写密钥。
+```bash
+# 前端类型检查与生产构建
+npm run build
 
-手动执行仍使用原有的单条、套件和业务流入口。Agent 任务复用同一套 pytest 执行器和 Allure 报告。执行器会同时校验 HTTP 状态码与接口文档声明的顶层业务码（例如成功 `code=0`、资源不存在 `code=10031`），避免 HTTP 200 包裹业务失败时被误判为通过。用户确认执行后，通过的用例自动加入正式用例库；未通过的用例保留在草稿库并显示 HTTP、业务码及诊断信息。草稿和正式用例分开保存，避免未经执行验证的内容污染用例库。
+# 后端数据库迁移验证
+DATABASE_URL=sqlite:///./migration_check.sqlite3 .venv/bin/python -m alembic upgrade head
 
-已完成的项目对话保存在当前浏览器资料中。刷新、关闭浏览器或重启工作台后都会恢复问答、附件名称、报告链接和测试执行卡片；后续追问会继续带上最近五轮对话。附件原文不作为独立记录保存，已取得报告 ID 的执行可在刷新后继续更新状态。
+# 运行后端 pytest 测试套件
+.venv/bin/python -m pytest -q
+```
 
-项目对话使用 LangMem 保存用户明确要求记住的内容。可以说「记住：报告先列失败原因，再列复测建议」，在之后的对话问「我偏好的报告格式是什么？」，也可以说「忘掉：报告先列失败原因，再列复测建议」。记忆原文和 sqlite-vec 向量保存在 `.local/langmem.sqlite3`，检索使用本地生成的中文短词和其他关键词向量，无需配置 Embedding API。记忆按浏览器资料和工作台地址区分，重开浏览器或重启工作台后可继续查询。「清空对话」只清除当前标签页的聊天记录。旧进程中仅存于内存的记忆无法自动迁移。
+---
 
-运行数据位于 `.local/`。默认认证的凭据和标为敏感值的环境变量按环境保存在当前浏览器会话中，会话结束后需要重新填写。运行时这些值才会传给本地执行服务，报告会对敏感值和常见凭据字段脱敏。
+## License
 
-## Allure 报告
-
-每次接口用例、测试套件或业务流执行都会同时生成一份 Allure 原始结果和静态 HTML 报告。打开「测试报告」中的执行记录时，如果 Allure 报告已生成，会默认展示嵌入的 Allure 报告视图；可以切换到「结构化明细」查看工作台诊断信息，或点击「打开 Allure」在新窗口查看完整报告。执行记录会标注运行范围（单条用例、业务流、测试套件或批量用例），避免把一次批量执行误认为单条结果。
-
-旧版本创建、尚未生成 Allure 产物的执行记录，在打开报告时会尝试根据已保存的脱敏执行结果自动重建 Allure 报告；如果没有可用于重建的结果，会明确提示原因并继续显示结构化明细。执行范围保持显式：用例编辑器的运行只执行当前用例；用例页勾选后只运行所选用例，未勾选时按钮会标明「运行全部适用用例 (N)」并在执行前二次确认；执行计划页同样会确认全部适用用例的范围。
-
-Allure 命令行由前端依赖 `allure-commandline` 提供，Python 执行器使用 `allure-pytest` 生成原始结果。若部署环境使用自定义 Allure CLI，可通过 `ALLURE_COMMAND` 指定可执行文件路径。报告只保存脱敏后的执行详情，不写入密码、Token、Authorization 或原始凭据。
+本项目采用 [MIT License](./LICENSE) 开源。

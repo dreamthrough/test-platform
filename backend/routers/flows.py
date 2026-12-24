@@ -2,19 +2,31 @@
 from __future__ import annotations
 
 import json
+import queue
 import re
+import threading
 import uuid
+from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from ..runtime import rt
+from ..ai_connection import AiConnection
+from ..environment_login import is_login_route
+from ..project_memory import load_project_memories
 from ..pytest_harness.assertions import validate_assertions_payload
 from ..pytest_harness.variables import VARIABLE_NAME, request_variable_names
 from ..security import AuthContext, require_project
-from ..services.openapi import decode_endpoint, positive_status, resolved_params, sample_value
+from ..services.dependencies import (
+    _pointer_exists_in_schema, analyze_project_dependencies, auto_wire_steps, build_flow_draft,
+    extract_response_fields,
+)
+from ..services.openapi import decode_endpoint, positive_status, resolved_params, response_business_codes, sample_value
 from ..shop_flow import ROUTES as SHOP_ROUTES, ShopAction, output_names
+from .providers import resolve_ai_connection
 
 router = APIRouter()
 
@@ -39,6 +51,41 @@ def create_dataset(body: DatasetRequest, auth: AuthContext = require_project("qa
         connection.execute("INSERT INTO datasets(id,project_id,name,source,rows_json,updated_at) VALUES(?,?,?,?,?,?)",
                            (dataset_id, auth.project_id, body.name.strip(), "本地 JSON", json.dumps(rows, ensure_ascii=False), rt.now()))
     return {"id": dataset_id, "rowCount": len(rows)}
+
+
+@router.get("/api/datasets/{dataset_id}")
+def get_dataset(dataset_id: str, auth: AuthContext = require_project("viewer", token_scope="read")):
+    with rt.db() as connection:
+        row = connection.execute("SELECT * FROM datasets WHERE id=? AND project_id=?", (dataset_id, auth.project_id)).fetchone()
+    if not row:
+        raise HTTPException(404, "数据集不存在")
+    rows = json.loads(row["rows_json"] or "[]")
+    return {"id": row["id"], "name": row["name"], "source": row["source"], "rows": rows, "rowCount": len(rows), "updatedAt": row["updated_at"]}
+
+
+@router.put("/api/datasets/{dataset_id}")
+def update_dataset(dataset_id: str, body: DatasetRequest, auth: AuthContext = require_project("qa", token_scope="write")):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "数据集名称不能为空")
+    rows = body.rows if isinstance(body.rows, list) else [body.rows]
+    with rt.db() as connection:
+        res = connection.execute(
+            "UPDATE datasets SET name=?, rows_json=?, updated_at=? WHERE id=? AND project_id=?",
+            (name, json.dumps(rows, ensure_ascii=False), rt.now(), dataset_id, auth.project_id),
+        )
+        if res.rowcount == 0:
+            raise HTTPException(404, "数据集不存在")
+    return {"id": dataset_id, "name": name, "rowCount": len(rows)}
+
+
+@router.delete("/api/datasets/{dataset_id}")
+def delete_dataset(dataset_id: str, auth: AuthContext = require_project("qa", token_scope="write")):
+    with rt.db() as connection:
+        res = connection.execute("DELETE FROM datasets WHERE id=? AND project_id=?", (dataset_id, auth.project_id))
+        if res.rowcount == 0:
+            raise HTTPException(404, "数据集不存在")
+    return {"deleted": True, "id": dataset_id}
 
 
 class FlowRequest(BaseModel):
@@ -89,7 +136,402 @@ def get_flow_step(endpointId: str, auth: AuthContext = require_project("viewer",
         row = connection.execute("SELECT * FROM endpoints WHERE id=? AND project_id=?", (endpointId, auth.project_id)).fetchone()
     if not row:
         raise HTTPException(404, "接口不存在")
-    return step_from_endpoint(decode_endpoint(row))
+    ep = decode_endpoint(row)
+    template = step_from_endpoint(ep)
+    template["responseFields"] = extract_response_fields(ep)[:25]
+    return template
+
+
+@router.get("/api/dependencies/graph")
+def get_dependency_graph(auth: AuthContext = require_project("viewer", token_scope="read")):
+    pid = auth.project_id
+    with rt.db() as connection:
+        spec_types = {
+            row["id"]: row["source_type"]
+            for row in connection.execute("SELECT id, source_type FROM specs WHERE project_id=?", (pid,)).fetchall()
+        }
+        endpoints = [
+            decode_endpoint(row)
+            for row in connection.execute(
+                "SELECT * FROM endpoints WHERE project_id=? ORDER BY spec_id DESC, method, path", (pid,)
+            ).fetchall()
+        ]
+        flow_rows = connection.execute(
+            """SELECT flows.*,cases.steps_json,cases.environment_id,cases.enabled,cases.priority
+            FROM flows JOIN cases ON cases.id=flows.case_id
+            WHERE flows.project_id=?
+            ORDER BY flows.updated_at DESC, flows.id""",
+            (pid,),
+        ).fetchall()
+        flows = [flow_wire(row) for row in flow_rows]
+    return analyze_project_dependencies(endpoints, flows, spec_types)
+
+
+class BuildFlowDraftRequest(BaseModel):
+    targetEndpointId: str | None = None
+    endpointIds: list[str] = Field(default_factory=list)
+    includePrerequisites: bool = True
+    name: str | None = None
+
+
+@router.post("/api/dependencies/build-flow")
+def build_flow_from_graph(body: BuildFlowDraftRequest, auth: AuthContext = require_project("qa", token_scope="write")):
+    pid = auth.project_id
+    with rt.db() as connection:
+        spec_types = {
+            row["id"]: row["source_type"]
+            for row in connection.execute("SELECT id, source_type FROM specs WHERE project_id=?", (pid,)).fetchall()
+        }
+        endpoints = [
+            decode_endpoint(row)
+            for row in connection.execute("SELECT * FROM endpoints WHERE project_id=?", (pid,)).fetchall()
+        ]
+    try:
+        return build_flow_draft(
+            endpoints,
+            target_endpoint_id=body.targetEndpointId,
+            endpoint_ids=body.endpointIds,
+            include_prerequisites=body.includePrerequisites,
+            name=body.name,
+            spec_types=spec_types,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+class AutoWireRequest(BaseModel):
+    steps: list[dict[str, Any]] = Field(min_length=1, max_length=100)
+
+
+@router.post("/api/flows/auto-wire")
+def auto_wire_flow_steps(body: AutoWireRequest, auth: AuthContext = require_project("qa", token_scope="write")):
+    pid = auth.project_id
+    with rt.db() as connection:
+        endpoints = [
+            decode_endpoint(row)
+            for row in connection.execute("SELECT * FROM endpoints WHERE project_id=?", (pid,)).fetchall()
+        ]
+    ep_by_id = {ep["id"]: ep for ep in endpoints}
+    wired_steps, wires = auto_wire_steps(body.steps, ep_by_id)
+    return {"steps": wired_steps, "wiredCount": len(wires), "wires": wires}
+
+
+class AiFlowGenerateRequest(BaseModel):
+    goal: str = Field(min_length=2, max_length=2000)
+    llm: AiConnection | None = None
+    useServerAi: bool = False
+    autoIncludeLogin: bool = True
+    applySpecAssertions: bool = True
+
+
+def _collect_all_flow_wires(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collect every effective upstream->downstream variable wire across steps (both LLM-created and auto-wired)."""
+    captured_at: dict[str, tuple[int, str]] = {}
+    wires: list[dict[str, Any]] = []
+    seen: set[tuple[int, int, str]] = set()
+    for idx, step in enumerate(steps):
+        for ref in sorted(request_variable_names(step)):
+            if not ref.startswith("flow."):
+                continue
+            var_name = ref[5:]
+            if var_name in captured_at:
+                src_idx, src_ptr = captured_at[var_name]
+                key = (src_idx + 1, idx + 1, var_name)
+                if key not in seen:
+                    seen.add(key)
+                    wires.append({
+                        "fromStep": src_idx + 1,
+                        "toStep": idx + 1,
+                        "variable": var_name,
+                        "pointer": src_ptr,
+                        "targetLocation": "request",
+                        "targetField": var_name,
+                    })
+        for cap in step.get("captures") or []:
+            cname = str(cap.get("name") or "").strip()
+            cptr = str(cap.get("pointer") or "").strip()
+            if cname:
+                captured_at[cname] = (idx, cptr)
+    return wires
+
+
+def _polish_flow_steps(
+    steps: list[dict[str, Any]],
+    ep_by_id: dict[str, dict[str, Any]],
+    spec_rules: dict[str, Any],
+    *,
+    apply_spec_assertions: bool = True,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Auto-fix capture pointers against 2xx response schemas and attach required spec-rule assertions."""
+    notes: list[str] = []
+    rules_list = spec_rules.get("rules") or []
+    required_blob = "\n".join(
+        f"{r[0]} {r[1]}" for r in rules_list if isinstance(r, list) and len(r) >= 3 and r[2] == "必选"
+    )
+    wants_code_assertion = apply_spec_assertions and ("业务码" in required_blob or "$.code" in required_blob)
+
+    for idx, step in enumerate(steps):
+        ep = ep_by_id.get(step.get("endpointId") or "") or next(
+            (e for e in ep_by_id.values() if e["method"] == step.get("method") and e["path"] == step.get("path")),
+            None,
+        )
+        if not ep:
+            continue
+        # 1. Auto-fix wrong capture JSON Pointers (e.g. /id -> /data/id)
+        for cap in step.get("captures") or []:
+            cptr = str(cap.get("pointer") or "").strip()
+            if not cptr:
+                continue
+            ok, suggested = _pointer_exists_in_schema(ep, cptr)
+            if not ok and suggested:
+                cap["pointer"] = suggested
+                notes.append(f"步骤 {idx + 1} 提取路径已按响应 Schema 自动修正：{cptr} → {suggested}")
+
+        # 2. Attach required $.code assertion per project spec rules
+        assertions = list(step.get("assertions") or [])
+        if wants_code_assertion and not any(
+            isinstance(a, dict) and a.get("type") == "jsonpath" and (a.get("target") or a.get("path")) in {"$.code", "$.errCode", "$.errorCode"}
+            for a in assertions
+        ):
+            codes = response_business_codes(ep.get("responses") or {}, int(step.get("expectedStatus") or 200), positive=True)
+            if len(codes) == 1:
+                assertions.insert(0, {"type": "jsonpath", "target": "$.code", "operator": "eq", "expected": codes[0]})
+        step["assertions"] = assertions
+
+    return steps, notes
+
+
+def _execute_ai_flow_generation(
+    body: AiFlowGenerateRequest,
+    pid: str,
+    on_progress: Callable[[int, str, str], None] | None = None,
+) -> dict[str, Any]:
+    from .agent import generate_agent_flow_with_llm
+    from .cases import load_create_testcase_prompt, select_generation_endpoints
+    from .workspace_state import format_spec_rules_for_prompt, load_project_spec_rules
+
+    def emit(percent: int, stage: str, message: str) -> None:
+        if on_progress:
+            on_progress(percent, stage, message)
+
+    emit(8, "validate", "正在校验 AI 模型配置与项目规范…")
+    with rt.db() as connection:
+        llm_config = resolve_ai_connection(connection, pid, body.llm)
+        spec_rules = load_project_spec_rules(connection, pid)
+        spec_types = {
+            row["id"]: row["source_type"]
+            for row in connection.execute("SELECT id, source_type FROM specs WHERE project_id=?", (pid,)).fetchall()
+        }
+        all_eps = [
+            decode_endpoint(r)
+            for r in connection.execute(
+                "SELECT * FROM endpoints WHERE project_id=? ORDER BY spec_id DESC, method, path", (pid,)
+            ).fetchall()
+        ]
+    if not all_eps:
+        raise HTTPException(404, "项目还没有接口，请先导入接口文档")
+    if llm_config is None:
+        raise HTTPException(400, "尚未配置 AI 模型，请在「接入 AI」配置或使用「从依赖图谱一键生成」")
+
+    all_by_id = {ep["id"]: ep for ep in all_eps}
+    prompt = load_create_testcase_prompt()
+    memories = [m["text"] for m in load_project_memories(rt, pid)]
+    prompt_rules = format_spec_rules_for_prompt(spec_rules)
+    emit(
+        18,
+        "load_context",
+        f"已加载 {len(spec_rules['rules'])} 条测试规范"
+        + (f"与 {len(memories)} 条项目记忆" if memories else "")
+        + "，准备匹配目标接口…",
+    )
+
+    user_context: dict[str, Any] = {
+        "extraConditions": body.goal.strip(),
+        "attachment": None,
+        **({"projectMemories": memories[:15]} if memories else {}),
+        **({"projectSpecRules": prompt_rules[:25]} if prompt_rules else {}),
+    }
+    planning: dict[str, Any] = {}
+    try:
+        endpoint_ids = select_generation_endpoints(
+            llm_config, prompt, user_context, planning=planning, project_id=pid, on_progress=on_progress,
+        )
+    except ValueError as exc:
+        raise HTTPException(502, str(exc)) from None
+
+    ordered_eps = [all_by_id[eid] for eid in endpoint_ids if eid in all_by_id]
+    if not ordered_eps:
+        raise HTTPException(422, "未匹配到符合需求的接口，请补充具体模块、动作或路径描述")
+
+    # Auto-prepend login endpoint when any matched endpoint requires auth and autoIncludeLogin is enabled
+    notes: list[str] = []
+    if body.autoIncludeLogin and any(ep.get("security") for ep in ordered_eps) and not any(
+        not ep.get("security") and is_login_route(ep["method"], ep["path"]) for ep in ordered_eps
+    ):
+        # Prefer real imported login endpoint over sample spec
+        login_candidates = [
+            ep for ep in all_eps
+            if not ep.get("security") and is_login_route(ep["method"], ep["path"])
+        ]
+        login_ep = next((ep for ep in login_candidates if spec_types.get(ep.get("specId")) != "sample"), None) or (
+            login_candidates[0] if login_candidates else None
+        )
+        if login_ep:
+            ordered_eps.insert(0, login_ep)
+            notes.append(f"检测到后续步骤需要鉴权，已自动补齐前置登录步骤：{login_ep['method']} {login_ep['path']}")
+
+    preview_route = " → ".join(f"{ep['method']} {ep['path']}" for ep in ordered_eps[:4])
+    if len(ordered_eps) > 4:
+        preview_route += f" 等 {len(ordered_eps)} 步"
+    emit(54, "endpoints_ready", f"已锁定业务链路（{len(ordered_eps)} 步）：{preview_route}")
+
+    if len(ordered_eps) < 2:
+        emit(72, "expand_graph", "仅匹配到 1 个目标接口，正在通过依赖图谱自动反推完整前置步骤…")
+        draft = build_flow_draft(
+            all_eps, target_endpoint_id=ordered_eps[0]["id"],
+            include_prerequisites=True, name=body.goal.strip()[:60], spec_types=spec_types,
+        )
+        polished, fix_notes = _polish_flow_steps(
+            draft["steps"], all_by_id, spec_rules, apply_spec_assertions=body.applySpecAssertions,
+        )
+        all_wires = _collect_all_flow_wires(polished)
+        return {
+            **draft,
+            "steps": polished,
+            "wires": all_wires,
+            "notes": [*notes, *fix_notes, "已通过依赖图谱自动补齐前置依赖步骤"],
+            "assertionCount": sum(len(s.get("assertions") or []) for s in polished),
+        }
+
+    emit(66, "generate_flow", f"正在调用 AI 编排 {len(ordered_eps)} 个步骤的请求参数与响应提取…")
+    used_fallback = False
+    try:
+        flow_case = generate_agent_flow_with_llm(ordered_eps, llm_config, prompt=prompt, user_context=user_context)
+        raw_steps = flow_case.get("steps") or []
+    except (ValueError, HTTPException):
+        used_fallback = True
+        raw_steps = [step_from_endpoint(ep) | {"endpointId": ep["id"]} for ep in ordered_eps]
+        flow_case = {"name": body.goal.strip()[:60], "steps": raw_steps}
+        notes.append("模型输出变量格式不完整，已自动切换本地依赖串联引擎补齐参数与提取规则")
+
+    emit(84, "auto_wire", "正在执行变量自动串联、响应路径纠偏与测试规范断言校验…")
+    wired_steps, _ = auto_wire_steps(raw_steps, all_by_id)
+    polished_steps, fix_notes = _polish_flow_steps(
+        wired_steps, all_by_id, spec_rules, apply_spec_assertions=body.applySpecAssertions,
+    )
+    all_wires = _collect_all_flow_wires(polished_steps)
+    assertion_count = sum(len(s.get("assertions") or []) for s in polished_steps)
+    all_notes = [*notes, *fix_notes]
+
+    flow_name = str(flow_case.get("name") or body.goal.strip()).strip()[:120]
+    mode_tag = "依赖引擎兜底" if used_fallback else "AI 编排"
+    return {
+        "name": flow_name,
+        "description": f"{mode_tag}（{len(polished_steps)} 步，串联 {len(all_wires)} 处变量，含 {assertion_count} 条步骤断言）",
+        "endpointIds": [step.get("endpointId") or ordered_eps[i]["id"] for i, step in enumerate(polished_steps)],
+        "steps": polished_steps,
+        "wires": all_wires,
+        "notes": all_notes,
+        "assertionCount": assertion_count,
+    }
+
+
+@router.post("/api/flows/ai-generate")
+def ai_generate_flow_draft(body: AiFlowGenerateRequest, auth: AuthContext = require_project("qa", token_scope="write")):
+    return _execute_ai_flow_generation(body, auth.project_id)
+
+
+@router.post("/api/flows/ai-generate/stream")
+def ai_generate_flow_draft_stream(body: AiFlowGenerateRequest, auth: AuthContext = require_project("qa", token_scope="write")):
+    pid = auth.project_id
+    events: queue.Queue[dict[str, Any] | None] = queue.Queue()
+
+    def on_progress(percent: int, stage: str, message: str) -> None:
+        events.put({"type": "progress", "percent": percent, "stage": stage, "message": message})
+
+    def worker() -> None:
+        try:
+            draft = _execute_ai_flow_generation(body, pid, on_progress=on_progress)
+            events.put({
+                "type": "done",
+                "percent": 100,
+                "result": draft,
+                "message": f"编排完成：「{draft['name']}」（{len(draft['steps'])} 步，{len(draft['wires'])} 处变量串联）",
+            })
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+            events.put({"type": "error", "status": exc.status_code, "detail": detail})
+        except Exception as exc:
+            events.put({"type": "error", "status": 500, "detail": f"流程生成失败：{exc}"})
+        finally:
+            events.put(None)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    def stream():
+        while True:
+            try:
+                item = events.get(timeout=5.0)
+            except queue.Empty:
+                yield json.dumps({"type": "heartbeat"}, ensure_ascii=False) + "\n"
+                continue
+            if item is None:
+                break
+            yield json.dumps(item, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(
+        stream(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.delete("/api/flows/{flow_id}")
+def delete_flow(flow_id: str, auth: AuthContext = require_project("qa", token_scope="write")):
+    pid = auth.project_id
+    with rt.db() as connection:
+        row = connection.execute("SELECT id, case_id FROM flows WHERE id=? AND project_id=?", (flow_id, pid)).fetchone()
+        if not row:
+            raise HTTPException(404, "业务流不存在")
+        case_id = row["case_id"]
+        connection.execute(
+            "UPDATE suites SET updated_at=? WHERE project_id=? AND id IN (SELECT suite_id FROM suite_cases WHERE case_id=?)",
+            (rt.now(), pid, case_id),
+        )
+        connection.execute("DELETE FROM suite_cases WHERE case_id=?", (case_id,))
+        connection.execute("DELETE FROM flows WHERE id=? AND project_id=?", (flow_id, pid))
+        connection.execute("DELETE FROM cases WHERE id=? AND project_id=?", (case_id, pid))
+    return {"deleted": True, "id": flow_id, "caseId": case_id}
+
+
+@router.post("/api/flows/{flow_id}/duplicate")
+def duplicate_flow(flow_id: str, auth: AuthContext = require_project("qa", token_scope="write")):
+    pid = auth.project_id
+    with rt.db() as connection:
+        row = connection.execute(
+            """SELECT flows.*, cases.steps_json, cases.environment_id, cases.enabled, cases.priority
+            FROM flows JOIN cases ON cases.id=flows.case_id
+            WHERE flows.id=? AND flows.project_id=?""",
+            (flow_id, pid),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "业务流不存在")
+        new_flow_id, new_case_id = uuid.uuid4().hex[:12], uuid.uuid4().hex[:12]
+        new_name = f"{row['name']} (副本)"[:160]
+        steps = json.loads(row["steps_json"] or "[]")
+        path = f"{len(steps)} 个接口步骤"
+        now_ts = rt.now()
+        connection.execute(
+            "INSERT INTO flows(id,project_id,name,description,endpoint_ids_json,updated_at,case_id) VALUES(?,?,?,?,?,?,?)",
+            (new_flow_id, pid, new_name, row["description"] or "", row["endpoint_ids_json"], now_ts, new_case_id),
+        )
+        connection.execute(
+            """INSERT INTO cases(id,project_id,name,category,method,path,query_json,headers_json,expected_status,
+            steps_json,environment_id,priority,enabled,updated_at) VALUES(?,?,?,?,?,?,'{}','{}',200,?,?,?,?,?)""",
+            (new_case_id, pid, new_name, "业务流程", "FLOW", path, row["steps_json"], row["environment_id"],
+             row["priority"] or "medium", row["enabled"], now_ts),
+        )
+    return {"id": new_flow_id, "caseId": new_case_id, "name": new_name}
 
 
 @router.get("/api/flows")

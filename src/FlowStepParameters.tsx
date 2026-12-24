@@ -127,15 +127,19 @@ export function FlowStepParameters({ draft, onChange }: { draft: RequestDraft; o
         <button type="button" className="button-secondary flow-parameter-add" onClick={addRow}><Plus size={14} />添加{label}</button>
       </fieldset>
     })}
-    {active === 'body' && <div className="workbench-body">
-      <div className="workbench-body-tools"><span>JSON</span><button type="button" className="button-quiet" onClick={formatBody} disabled={!draft.body.trim()}>格式化 JSON</button></div>
-      {formatError && <p className="form-error" role="alert">{formatError}</p>}
-      <div className="workbench-code">
-        <div className="workbench-line-numbers" ref={gutter} aria-hidden="true">{draft.body.split('\n').map((_, index) => <div key={index}>{index + 1}</div>)}</div>
-        <textarea aria-label="请求体（JSON）" spellCheck={false} value={draft.body} placeholder="无请求体" wrap="off"
-          onScroll={(event) => { if (gutter.current) gutter.current.scrollTop = event.currentTarget.scrollTop }}
-          onChange={(event) => { setFormatError(''); onChange({ body: event.target.value }) }} />
+    {active === 'body' && (() => {
+      const lines = draft.body.split('\n')
+      const editorHeight = Math.min(Math.max(lines.length, 8), 28) * 21 + 18
+      return <div className="workbench-body">
+        <div className="workbench-body-tools"><span>JSON · {lines.length} 行</span><button type="button" className="button-quiet" onClick={formatBody} disabled={!draft.body.trim()}>格式化 JSON</button></div>
+        {formatError && <p className="form-error" role="alert">{formatError}</p>}
+        <div className="workbench-code" style={{ height: editorHeight }}>
+          <div className="workbench-line-numbers" ref={gutter} aria-hidden="true">{lines.map((_, index) => <div key={index}>{index + 1}</div>)}</div>
+          <textarea aria-label="请求体（JSON）" spellCheck={false} value={draft.body} placeholder="无请求体" wrap="off"
+            onScroll={(event) => { if (gutter.current) gutter.current.scrollTop = event.currentTarget.scrollTop }}
+            onChange={(event) => { setFormatError(''); onChange({ body: event.target.value }) }} />
+        </div>
       </div>
-    </div>}
+    })()}
   </div>
 }

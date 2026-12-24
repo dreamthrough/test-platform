@@ -408,11 +408,16 @@ def dispatch_plan_run(
             save_environment_secrets(
                 connection, env["id"], secret_variables={TOKEN_VARIABLE: token}, updated_by=triggered_by
             )
+        context_json = (
+            json.dumps(env_payload["execution_context"], ensure_ascii=False)
+            if env_payload.get("execution_context")
+            else None
+        )
         connection.execute(
             """INSERT INTO runs
-               (id, project_id, created_by, status, case_total, environment_name, started_at, name, kind, skipped_count)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (run_id, project_id, triggered_by, "queued", len(cases), env["name"], now_str, run_name, kind, len(case_ids) - len(cases)),
+               (id, project_id, created_by, status, case_total, environment_name, started_at, name, kind, skipped_count, context_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (run_id, project_id, triggered_by, "queued", len(cases), env["name"], now_str, run_name, kind, len(case_ids) - len(cases), context_json),
         )
         connection.execute(
             """INSERT INTO plan_triggers

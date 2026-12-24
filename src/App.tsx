@@ -26,7 +26,7 @@ import { cacheEnvironmentToken, canRunInEnvironment, readEnvironmentSession } fr
 import { firstRunFailure, isRunPending, toRunSummary } from './lib/reports'
 import './interface-catalog.css'
 import type {
-  AgentTurn, AuthStatusResponse, CaseDraft, Endpoint, PageKey, PlatformUser,
+  AgentTurn, AuthStatusResponse, CaseDraft, Endpoint, FlowDraftSeed, PageKey, PlatformUser,
   PreflightIssue, ProjectSummary, RunRecord, RunSource, RunSummary, TestCase,
   TestEnvironment, TestFlow, TestSuite,
 } from './types'
@@ -42,10 +42,12 @@ function readWorkspaceLocation() {
   const highlighted = modulePage === 'cases' ? params.get('selected') : null
   const report = modulePage === 'agent' ? params.get('report') : null
   const linkedReportId = report && /^[0-9a-f]{12}$/i.test(report) ? report.toLowerCase() : null
+  const analyze = modulePage === 'agent' ? params.get('analyze') : null
+  const analyzeReportId = analyze && /^[0-9a-f]{12}$/i.test(analyze) ? analyze.toLowerCase() : null
   const editor: EditorRoute | null = (page === 'cases' || page === 'flows') && (kind === 'case' || kind === 'flow') && /^[\w-]+$/.test(id || '')
     ? { origin: page, kind, id } : null
   const requestedProject = params.get('project') || params.get('projectId')
-  return { page: modulePage as PageKey, editor, highlighted, linkedReportId, detailId: kind, endpoint: params.get('endpoint'), requestedProject }
+  return { page: modulePage as PageKey, editor, highlighted, linkedReportId, analyzeReportId, detailId: kind, endpoint: params.get('endpoint'), requestedProject }
 }
 
 export default function App() {
@@ -64,6 +66,7 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [modal, setModal] = useState<'import' | 'generate' | 'generate-single' | 'suite' | 'dataset' | 'new-project' | null>(null)
   const [editingSuite, setEditingSuite] = useState<TestSuite>()
+  const [flowDraft, setFlowDraft] = useState<FlowDraftSeed | null>(null)
   const [singleGenerateEndpoint, setSingleGenerateEndpoint] = useState<Endpoint | null>(null)
   const [toast, setToast] = useState('')
   const [selectedRun, setSelectedRun] = useState<RunSummary | RunRecord | Pick<RunSummary, 'id'> | null>(null)
@@ -384,7 +387,14 @@ export default function App() {
     finally { setBusy(false) }
   }
 
-  const openFlow = (flow?: TestFlow) => navigate(`flows/flow/${flow?.id || 'new'}`)
+  const openFlow = (flow?: TestFlow) => {
+    setFlowDraft(null)
+    navigate(`flows/flow/${flow?.id || 'new'}`)
+  }
+  const openFlowWithDraft = (draft: FlowDraftSeed) => {
+    setFlowDraft(draft)
+    navigate('flows/flow/new')
+  }
   const openSuite = (suite?: TestSuite) => { setEditingSuite(suite); setModal('suite') }
   const editCase = (item: TestCase) => {
     const flow = flows.find((row) => row.caseId === item.id)
@@ -446,13 +456,14 @@ export default function App() {
       />
       <main className={page === 'overview' ? 'main main--canvas' : 'main'} ref={main}>
         {apiLoaded && !apiReady && <div className="engine-notice"><AlertTriangle size={15} />本地测试引擎未连接，请启动 FastAPI 服务后刷新。</div>}
-        {editor ? <Frame editor>{editor.kind === 'flow' && (editingFlow || editor.id === 'new') ? <FlowEditor key={editor.id} flow={editingFlow}
+        {editor ? <Frame editor>{editor.kind === 'flow' && (editingFlow || editor.id === 'new') ? <FlowEditor key={editor.id + (flowDraft ? ':draft:' + flowDraft.name : '')} flow={editingFlow} initialDraft={editor.id === 'new' ? flowDraft : null}
           endpoints={endpoints} environments={environments} activeEnvironment={activeEnvironment} runBusy={busy}
-          backLabel={editorBackLabel} onClose={() => setPage(editor.origin)} onOpenCase={openLinkedCase} onRun={(id) => void runTests(undefined, { flowId: id })}
+          backLabel={editorBackLabel} onClose={() => { setFlowDraft(null); setPage(editor.origin) }} onOpenCase={openLinkedCase} onRun={(id) => void runTests(undefined, { flowId: id })}
           onSaved={async (message, result, showCase) => {
+            setFlowDraft(null)
             await reload()
             notify(message)
-            if (location.hash !== editorHash) return
+            if (location.hash.split('?')[0] !== editorHash) return
             if (showCase) openLinkedCase(result.caseId)
             else navigate(editor.origin, true)
           }} /> : editingCase ? <CaseEditor key={editingCase.id} item={editingCase} endpoint={endpoints.find((endpoint) => endpoint.id === editingCase.endpointId)}
@@ -463,13 +474,13 @@ export default function App() {
           {page === 'projects' && <ProjectsHubPage activeProjectId={activeProjectId} isAdmin={currentUser?.role === 'admin'} onEnterProject={(id, go) => selectProject(id, go)} onProjectsChanged={loadAuthStatus} />}
           {page === 'overview' && <OverviewPage overview={overview} environments={environments} onImport={() => setModal('import')} onGenerate={generate} />}
           {page === 'coverage' && <CoveragePage endpoints={endpoints} onGenerate={generate} onSingle={generateSingle} />}
-          {page === 'dependencies' && <DependenciesPage flows={flows} endpoints={endpoints} onCreate={() => openFlow()} onEdit={openFlow} />}
+          {page === 'dependencies' && <DependenciesPage flows={flows} endpoints={endpoints} onCreate={() => openFlow()} onCreateDraft={openFlowWithDraft} onEdit={openFlow} />}
           {page === 'spec' && <SpecPage />}
-          {page === 'interfaces' && <InterfacesPage endpoints={endpoints} specs={specs} activeEnvironment={activeEnvironment} loaded={apiLoaded} ready={apiReady} environments={environments} busy={busy} onRun={runTests} onRefresh={reload} onImport={() => setModal('import')} onGenerateSingle={generateSingle} onPage={setPage} />}
+          {page === 'interfaces' && <InterfacesPage endpoints={endpoints} specs={specs} initialEndpointId={workspaceLocation.endpoint} activeEnvironment={activeEnvironment} loaded={apiLoaded} ready={apiReady} environments={environments} busy={busy} onRun={runTests} onRefresh={reload} onImport={() => setModal('import')} onGenerateSingle={generateSingle} onPage={setPage} />}
           {page === 'cases' && <CasesPage key={workspaceLocation.endpoint || highlighted} endpoint={workspaceLocation.endpoint} cases={cases} drafts={caseDrafts} environments={environments} activeEnvironment={activeEnvironment} highlighted={highlighted} onToggle={toggleCase} onGenerate={() => setModal('generate')} onEdit={editCase} onDelete={deleteCases} onRun={runTests} onRefresh={reload} onOpenRun={(id) => setSelectedRun(runs.find((run) => run.id === id) ?? { id })} busy={busy} />}
-          {page === 'flows' && <FlowsPage flows={flows} environments={environments} environment={activeEnvironment} busy={busy} onCreate={() => openFlow()} onEdit={openFlow} onRun={(flow) => void runTests(undefined, { flowId: flow.id })} />}
+          {page === 'flows' && <FlowsPage flows={flows} environments={environments} environment={activeEnvironment} busy={busy} onCreate={() => openFlow()} onCreateDraft={openFlowWithDraft} onEdit={openFlow} onRun={(flow) => void runTests(undefined, { flowId: flow.id })} onRefresh={reload} onConfigureAi={() => setPage('ai')} />}
           {page === 'suites' && <SuitesPage suites={suites} cases={cases} environment={activeEnvironment} busy={busy} onCreate={() => openSuite()} onEdit={openSuite} onRun={(suite) => void runTests(undefined, { suiteId: suite.id })} onRemove={(suite) => void deleteSuite(suite)} />}
-          {page === 'datasets' && <DatasetsPage projectId={activeProjectId} datasets={datasets} environments={environments} onImport={() => setModal('dataset')} />}
+          {page === 'datasets' && <DatasetsPage projectId={activeProjectId} datasets={datasets} endpoints={endpoints} environments={environments} onImport={() => setModal('dataset')} onRefresh={reload} />}
           {page === 'environment' && <EnvironmentPage environments={environments} onChange={(items, message) => { setEnvironments(items); notify(message) }} />}
           {page === 'plans' && <PlansPage projectId={activeProjectId} cases={cases} suites={suites} flows={flows} environments={environments} runs={runs} onDataChanged={reload} onOpenRun={(id) => setSelectedRun(runs.find((run) => run.id === id) ?? { id })} />}
           {page === 'reports' && <ReportsPage />}
@@ -477,14 +488,21 @@ export default function App() {
           {page === 'ai' && <Frame><AiConnectionPage /></Frame>}
           {page === 'team' && <TeamProjectsPage user={currentUser} projects={projects} activeProjectId={activeProjectId} onSelectProject={selectProject} onProjectsChanged={loadAuthStatus} />}
         </>}
-        <AgentWorkbench entry={agentEntry} fullPage={page === 'agent'} location={workspaceLocation} goal={agentGoal} onGoal={setAgentGoal} cases={cases} suites={suites} environments={environments} ready={apiReady} running={busy}
+        <AgentWorkbench entry={agentEntry} fullPage={page === 'agent'} location={workspaceLocation}
+          analyzeReportId={workspaceLocation.analyzeReportId}
+          onConsumeAnalyzeReport={() => {
+            history.replaceState(null, '', withProjectHash('agent'))
+            setWorkspaceLocation(readWorkspaceLocation())
+          }}
+          runs={runs}
+          goal={agentGoal} onGoal={setAgentGoal} cases={cases} suites={suites} environments={environments} ready={apiReady} running={busy}
           turns={agentTurns} onTurn={(turn) => setAgentTurns((current) => [...current, turn])} onClear={() => setAgentTurns([])}
           onConfigure={() => setPage('ai')} onManageEnvironments={() => setPage('environment')}
           onDataChanged={reload}
           onRetryStatus={(turnId) => setAgentRunLoadFailed(turnId, false)} />
       </main>
 
-      {modal === 'import' && <ImportModal onClose={() => setModal(null)} onDone={async (message) => { setModal(null); await reload(); setPage('interfaces'); notify(message) }} />}
+      {modal === 'import' && <ImportModal projectName={activeProject?.name || '默认项目'} onClose={() => setModal(null)} onDone={async (message) => { setModal(null); await reload(); setPage('interfaces'); notify(message) }} />}
       {modal === 'generate' && <GenerateModal endpoints={endpoints} specs={specs} datasets={datasets} onConfigureAi={() => { setModal(null); setPage('ai') }} onClose={() => setModal(null)} onDone={async (message) => { setModal(null); await reload(); setPage('cases'); notify(message) }} />}
       {modal === 'generate-single' && singleGenerateEndpoint && <SingleGenerateModal endpoint={singleGenerateEndpoint} datasets={datasets} onConfigureAi={() => { setModal(null); setSingleGenerateEndpoint(null); setPage('ai') }} onClose={() => setModal(null)} onDone={async (message) => { setModal(null); setSingleGenerateEndpoint(null); await reload(); setPage('cases'); notify(message) }} />}
       {modal === 'suite' && <SuiteModal suite={editingSuite} cases={cases} environments={environments} onClose={() => setModal(null)} onSaved={(suite) => {

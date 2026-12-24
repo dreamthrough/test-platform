@@ -83,6 +83,8 @@ export type Endpoint = {
   method: string
   path: string
   summary: string
+  description?: string
+  deprecated?: boolean
   operationId?: string
   tags: string[]
   specId: number
@@ -93,6 +95,10 @@ export type Endpoint = {
   params: EndpointParameter[]
   body: RequestBody | null
   responses: Record<string, EndpointResponse>
+  servers?: Array<{ url?: string; description?: string }>
+  externalDocs?: { url?: string; description?: string }
+  docVersion?: string
+  contentTypes?: string[]
 }
 
 export type EndpointAuthScheme = {
@@ -239,6 +245,17 @@ export type EnvironmentVariable = {
   hasSecret?: boolean
 }
 
+export type EnvironmentHealth = {
+  status: 'healthy' | 'degraded' | 'unreachable' | 'unconfigured'
+  reachable: boolean
+  healthy: boolean
+  probePath?: string | null
+  httpStatus?: number | null
+  latencyMs?: number | null
+  message: string
+  checkedAt: string
+}
+
 export type TestEnvironment = {
   id: string
   name: string
@@ -248,6 +265,7 @@ export type TestEnvironment = {
   variables: EnvironmentVariable[]
   configuredAuthKeys?: string[]
   timeoutSec?: number | null
+  health?: EnvironmentHealth | null
   updatedAt: string | null
 }
 
@@ -290,8 +308,98 @@ export type FlowStep = {
   body?: unknown
   authOverride?: string | null
   captures?: ResponseCapture[]
+  assertions?: CaseAssertion[]
   shopAction?: { kind: string; slot: number; quantity: number }
   expectedBusinessCodes?: Array<number | string>
+}
+
+export type FlowWireInfo = {
+  fromStep: number
+  toStep: number
+  variable: string
+  pointer: string
+  targetLocation: string
+  targetField: string
+}
+
+export type FlowDraftSeed = {
+  name: string
+  description?: string
+  endpointIds: string[]
+  steps: FlowStep[]
+  wires?: FlowWireInfo[]
+  notes?: string[]
+  assertionCount?: number
+}
+
+export type DependencyNode = {
+  id: string
+  method: string
+  path: string
+  summary: string
+  module: string
+  tags: string[]
+  requiresAuth: boolean
+  isLogin: boolean
+  layer: number
+  inCount: number
+  outCount: number
+  dataInCount: number
+  dataOutCount: number
+  outputs: Array<{ varName: string; pointer: string; field: string; semanticKey: string }>
+  inputs: Array<{ name: string; location: string; semanticKey: string; required: boolean }>
+}
+
+export type DependencyEdge = {
+  from: string
+  to: string
+  kind: 'auth' | 'data' | 'lifecycle'
+  label: string
+  field?: string
+  semanticKey?: string
+  pointer?: string
+  targetLocation?: string
+  targetParam?: string
+  isArray?: boolean
+  required?: boolean
+}
+
+export type RecommendedFlow = {
+  id: string
+  name: string
+  description: string
+  kind: 'e2e' | 'crud'
+  endpointIds: string[]
+  stepsPreview: Array<{ method: string; path: string; summary: string }>
+}
+
+export type FlowRiskItem = {
+  severity: 'error' | 'warning' | 'info'
+  stepIndex: number
+  kind: string
+  message: string
+  suggestedPointer?: string | null
+}
+
+export type FlowAnalysisItem = {
+  dataEdges: Array<{ fromStep: number; toStep: number; variable: string; pointer: string }>
+  risks: FlowRiskItem[]
+}
+
+export type DependencyGraphData = {
+  nodes: DependencyNode[]
+  edges: DependencyEdge[]
+  modules: string[]
+  loginEndpointId?: string | null
+  stats: {
+    nodeCount: number
+    edgeCount: number
+    dataEdgeCount: number
+    authEdgeCount: number
+    lifecycleEdgeCount: number
+  }
+  recommendedFlows: RecommendedFlow[]
+  flowAnalysis: Record<string, FlowAnalysisItem>
 }
 
 export type TestFlow = {
@@ -334,9 +442,17 @@ export type AgentTurn = {
   attachment?: string
   answer: string
   reportIds?: string[]
+  memorySuggestion?: string
   run?: { candidateKeys: string[]; environmentIds: string[] }
   caseCreation?: AgentCaseCreation
   execution?: AgentExecution
+}
+
+export type ProjectMemoryItem = {
+  id: string
+  text: string
+  createdAt?: string | null
+  updatedAt?: string | null
 }
 
 export type RunSummary = {
@@ -356,7 +472,60 @@ export type RunSummary = {
   allureError?: string | null
 }
 
-export type RunRecord = RunSummary & { results: RunResult[] }
+export type RunContextVariable = {
+  name: string
+  secret: boolean
+  configured: boolean
+  value: string | null
+  masked: string | null
+}
+
+export type RunExecutionContext = {
+  isSnapshot: boolean
+  environmentId?: string | null
+  environmentName: string
+  baseUrl: string
+  authType: string
+  timeoutSec?: number
+  account: {
+    configured: boolean
+    value: string | null
+    masked: string | null
+    source: string | null
+    secret: boolean
+  }
+  password: {
+    configured: boolean
+    masked: string | null
+    source: string | null
+  }
+  authSummary: {
+    mode: string
+    autoLoginExecuted: boolean
+    autoLoginPath?: string | null
+    tokenConfigured: boolean
+    tokenSource: 'auto_login' | 'env_variable' | 'auth_config' | 'none' | string
+    apiKeyName?: string | null
+    apiKeyConfigured?: boolean
+    tokenUrl?: string | null
+  }
+  variables: RunContextVariable[]
+}
+
+export type RunRequestDetails = {
+  method: string
+  url: string
+  headers?: Record<string, string>
+  query?: Record<string, unknown>
+  body?: unknown
+  authMode?: string
+  authAccount?: string
+}
+
+export type RunRecord = RunSummary & {
+  results: RunResult[]
+  executionContext?: RunExecutionContext
+}
 
 export type RecoveryAttempt = { attempt: number; status?: number; businessCode?: number | string; error?: string; skuId?: number }
 
@@ -376,6 +545,9 @@ export type RunResult = {
   missingFields?: string[]
   preflightBlocked?: boolean
   fieldErrors?: { field: string; message: string }[]
+  requestDetails?: RunRequestDetails
+  responseHeaders?: Record<string, string>
+  responseSize?: number
   responsePreview?: unknown
   steps?: RunResult[]
   evidence?: string[]
@@ -503,9 +675,39 @@ export type DataRecipe = {
   steps: FlowStep[]
   stepCount: number
   enabled: boolean
+  usedBy?: string[]
   createdBy?: string | null
   createdAt: string
   updatedAt: string
+}
+
+export type RecipeTemplatePair = {
+  id: string
+  resource: string
+  module: string
+  title: string
+  variableName: string
+  pointer: string
+  setup: { name: string; description: string; kind: 'setup'; steps: FlowStep[] }
+  teardown: { name: string; description: string; kind: 'teardown'; steps: FlowStep[] }
+}
+
+export type RecipeDryRunResult = {
+  recipeId: string
+  environmentName: string
+  passed: boolean
+  steps: Array<{
+    phase: string
+    name: string
+    method: string
+    path: string
+    expectedStatus: number
+    actualStatus?: number
+    durationMs?: number
+    outcome: string
+    message?: string
+  }>
+  captured: Record<string, unknown>
 }
 
 export type AnalyticsTrends = {

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowDownToLine, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, ExternalLink, LoaderCircle, ShieldCheck, Sparkles, Wrench, X } from 'lucide-react'
+import { AlertTriangle, ArrowDownToLine, CheckCircle2, ChevronLeft, ChevronRight, ClipboardList, ExternalLink, LoaderCircle, ShieldCheck, Sparkles, Wrench, X } from 'lucide-react'
+import { ExecutionContextCard, HttpExchangeView } from './ReportEvidence'
 import { MethodPill } from './WorkbenchUI'
 import { api, ApiError, jsonBody, withProjectQuery } from './lib/api'
 import { formatDate } from './lib/formatDate'
 import { runStatusText } from './lib/reports'
-import type { HealingProposal, RecoveryAttempt, RunRecord, RunResult, RunSummary } from './types'
+import type { HealingProposal, RunRecord, RunResult, RunSummary } from './types'
 import './run-report.css'
 
 const PAGE_SIZE = 20
@@ -208,6 +209,11 @@ export function RunReportDialog({ run, onClose }: { run: RunSummary | RunRecord 
               <div><dt>失败</dt><dd className={summary.failCount ? 'report-count-fail' : undefined}>{summary.failCount}</dd></div>
               <div><dt>跳过</dt><dd>{summary.skippedCount}</dd></div>
             </dl>}
+            {report?.executionContext && (
+              <div className="report-context-wrap">
+                <ExecutionContextCard context={report.executionContext} compact />
+              </div>
+            )}
             {summary && !allureReady && <AllureNotice summary={summary} pending={pending} />}
             {(healingMessage || proposals.length > 0) && (
               <section className="healing-panel" aria-label="失败诊断与自愈建议">
@@ -281,7 +287,7 @@ export function RunReportDialog({ run, onClose }: { run: RunSummary | RunRecord 
               </div> : <div className="report-empty" role="status"><LoaderCircle size={17} className="spin" aria-hidden="true" />正在加载结果</div>
                 : visible.length ? <div className="report-results">
                   {visible.slice(shownPage * PAGE_SIZE, (shownPage + 1) * PAGE_SIZE).map(({ result, index }) =>
-                    <CaseResult key={index} result={result} initiallyExpanded={visible.length === 1} />)}
+                    <CaseResult key={index} result={result} baseUrl={report.executionContext?.baseUrl} initiallyExpanded={visible.length === 1} />)}
                 </div> : <div className="report-empty">{pending ? '执行结束后显示逐条结果' : failedOnly ? '没有失败的用例' : '本次执行没有用例结果'}</div>}
             </div>
           </div>}
@@ -342,7 +348,7 @@ function ReportStatus({ value, header = false }: { value: string; header?: boole
   return <span className={`run-status ${value}`}><i className="status-dot" />{value === 'failed' && !header ? '失败' : runStatusText[value] || value}</span>
 }
 
-function CaseResult({ result, initiallyExpanded }: { result: RunResult; initiallyExpanded: boolean }) {
+function CaseResult({ result, baseUrl, initiallyExpanded }: { result: RunResult; baseUrl?: string; initiallyExpanded: boolean }) {
   const [expandedOverride, setExpanded] = useState<boolean>()
   const expanded = expandedOverride ?? initiallyExpanded
   const [stepPage, setStepPage] = useState(0)
@@ -352,7 +358,7 @@ function CaseResult({ result, initiallyExpanded }: { result: RunResult; initiall
   const hasErrors = hasFailure(result)
   return <article className="report-case" data-failure={hasErrors || undefined}>
     <ResultHeading result={result} />
-    <ResultDetails result={result} />
+    {steps.length === 0 && <div className="report-exchange-wrap"><HttpExchangeView result={result} baseUrl={baseUrl} /></div>}
     {steps.length > 0 && <>
       <button type="button" className="report-disclosure report-step-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         <ChevronRight size={15} aria-hidden="true" />业务步骤 <span>{steps.length} 步</span>
@@ -361,7 +367,12 @@ function CaseResult({ result, initiallyExpanded }: { result: RunResult; initiall
         <ol start={shownPage * PAGE_SIZE + 1}>
           {steps.slice(shownPage * PAGE_SIZE, (shownPage + 1) * PAGE_SIZE).map((step, index) => <li key={shownPage * PAGE_SIZE + index}>
             <span className="report-step-index" aria-hidden="true">{String(shownPage * PAGE_SIZE + index + 1).padStart(2, '0')}</span>
-            <div className="report-step-detail"><ResultHeading result={step} step /><ResultDetails result={step} /></div>
+            <div className="report-step-detail">
+              <ResultHeading result={step} step />
+              {step.outcome !== 'skipped'
+                ? <div className="report-exchange-wrap"><HttpExchangeView result={step} baseUrl={baseUrl} /></div>
+                : <div className="rd-legacy-hint">{step.message || '前置步骤失败，已跳过'}</div>}
+            </div>
           </li>)}
         </ol>
         <ReportPages label="业务步骤分页" count={steps.length} page={shownPage} onPage={(next) => {
@@ -379,7 +390,7 @@ function ResultHeading({ result, step = false }: { result: RunResult; step?: boo
     <div className="report-result-heading"><Heading>{result.name}</Heading><ReportStatus value={result.outcome} /></div>
     {(result.method || result.path || result.actualStatus != null || result.durationMs != null) && <div className="report-route">
       {result.method && <MethodPill method={result.method} />}
-      {result.path && <code>{result.path}</code>}
+      {result.path && <code>{result.requestDetails?.url || result.path}</code>}
       <div className="report-request-measures">
         {result.actualStatus != null && <span>HTTP {result.actualStatus}</span>}
         {result.actualBusinessCode != null && <span>业务码 {String(result.actualBusinessCode)}{result.expectedBusinessCodes?.length ? ` · 预期 ${result.expectedBusinessCodes.join(' / ')}` : ''}</span>}
@@ -387,63 +398,4 @@ function ResultHeading({ result, step = false }: { result: RunResult; step?: boo
       </div>
     </div>}
   </>
-}
-
-function AttemptList({ attempts }: { attempts: RecoveryAttempt[] }) {
-  return <ul>{attempts.map((attempt) => <li key={attempt.attempt}>
-    第 {attempt.attempt} 次
-    {attempt.skuId != null && ' · SKU ' + attempt.skuId}
-    {attempt.status != null && ' · HTTP ' + attempt.status}
-    {attempt.businessCode != null && ' · 业务码 ' + attempt.businessCode}
-    {attempt.error && ' · ' + attempt.error}
-  </li>)}</ul>
-}
-
-function ResultDetails({ result }: { result: RunResult }) {
-  const { message, responseMessage, missingFields, fieldErrors, responsePreview } = result
-  return <>
-    {result.recovery && <div className="report-diagnostics" data-recovery={result.recovery.outcome}>
-      <b>{result.recovery.outcome === 'passed' ? '恢复后通过' : '自动恢复未成功'} · {result.recovery.strategy || '安全复测'}</b>
-      <AttemptList attempts={result.recovery.attempts} />
-      {result.recovery.selectionAttempts && <><b>重新筛选商品时的查询</b><AttemptList attempts={result.recovery.selectionAttempts} /></>}
-    </div>}
-    {(message || responseMessage || !!missingFields?.length || !!fieldErrors?.length) && <div className="report-diagnostics">
-      {message && <p>{message}</p>}
-      {responseMessage && <p><b>接口返回：</b>{responseMessage}</p>}
-      {!!missingFields?.length && <p className="result-field-details"><b>缺少或为空的必填项：</b>{missingFields.map((field) => <code key={field}>{field}</code>)}</p>}
-      {!!fieldErrors?.length && <ul className="result-field-errors" aria-label="接口字段校验">
-        {fieldErrors.map(({ field, message: fieldMessage }, index) => <li key={index}><code>{field}</code>：{fieldMessage}</li>)}
-      </ul>}
-    </div>}
-    {!!result.assertionResults?.length && (
-      <div className="assertion-results-box">
-        <div className="assertion-results-box__head">
-          自定义断言结果（{result.assertionResults.filter((a) => a.passed).length}/{result.assertionResults.length} 通过）
-        </div>
-        <ul className="assertion-results-list">
-          {result.assertionResults.map((a, idx) => (
-            <li key={idx} className={`assertion-result ${a.passed ? 'assertion-result--pass' : 'assertion-result--fail'}`}>
-              {a.passed ? <CheckCircle2 size={14} aria-hidden="true" /> : <AlertTriangle size={14} aria-hidden="true" />}
-              <span>
-                <strong>[{a.type}]</strong> <code>{a.target}</code> {a.operator} — {a.message}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </div>
-    )}
-    {!!result.evidence?.length && <div className="report-diagnostics report-evidence"><b>造数与筛选依据</b><ul>{result.evidence.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
-    {responsePreview !== undefined && <ResponsePreview value={responsePreview} />}
-  </>
-}
-
-function ResponsePreview({ value }: { value: unknown }) {
-  const [open, setOpen] = useState(false)
-  const formatted = useMemo(() => open ? JSON.stringify(value, null, 2) : undefined, [open, value])
-  return <div className="report-preview">
-    <button type="button" className="report-disclosure" aria-expanded={open} onClick={() => setOpen((current) => !current)}>
-      <ChevronDown size={14} aria-hidden="true" />响应预览
-    </button>
-    {open && <pre>{formatted}</pre>}
-  </div>
 }

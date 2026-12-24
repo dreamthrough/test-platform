@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { AlertCircle, CheckCircle2, ChevronDown, Clock3, KeyRound, LoaderCircle, Play, Send, Server, TerminalSquare } from 'lucide-react'
+import { AlertCircle, CheckCircle2, ChevronDown, Clock3, KeyRound, LoaderCircle, LockKeyhole, LockOpen, Play, Send, Server, TerminalSquare } from 'lucide-react'
 import { api, ApiError, jsonBody } from './lib/api'
-import { cacheEnvironmentToken, readEnvironmentSession } from './lib/environment'
+import { cacheEnvironmentToken, cleanBearerToken, hasInteractiveAuthorize, readEnvironmentSession, type InteractiveAuthorize } from './lib/environment'
 import type { Endpoint, TestEnvironment } from './types'
 import './endpoint-try-it.css'
 
@@ -25,6 +25,9 @@ type Props = {
   environment?: TestEnvironment
   parameterValues: Record<string, string>
   bodyValue: string
+  bearerTokenOverride?: string
+  authorized?: InteractiveAuthorize
+  onOpenAuthorize?: () => void
   onReset: () => void
   onPageChange: (page: number) => void
   onConfigureEnvironment: () => void
@@ -60,30 +63,40 @@ function readPagination(body: unknown) {
   return { page, pageSize, total, totalPages, count: list.length }
 }
 
-export function EndpointTryIt({ endpoint, environment, parameterValues, bodyValue, onReset, onPageChange, onConfigureEnvironment }: Props) {
+export function EndpointTryIt({ endpoint, environment, parameterValues, bodyValue, bearerTokenOverride, authorized, onOpenAuthorize, onReset, onPageChange, onConfigureEnvironment }: Props) {
   const [sending, setSending] = useState(false)
   const [response, setResponse] = useState<LiveResponse>()
   const [error, setError] = useState('')
   const [lastRequest, setLastRequest] = useState('')
-  const requestKey = (values: Record<string, string>) => JSON.stringify([environment?.id, environment?.baseUrl, bodyValue, values])
+  const perRequestBearer = cleanBearerToken(bearerTokenOverride || '')
+  const sessionBearer = cleanBearerToken(authorized?.bearerToken || '')
+  const effectiveBearerOverride = perRequestBearer || sessionBearer
+  const authorizedApiKeys = authorized?.apiKeys || {}
+  const isSessionAuthorized = hasInteractiveAuthorize(authorized)
+  const requestKey = (values: Record<string, string>) => JSON.stringify([environment?.id, environment?.baseUrl, bodyValue, effectiveBearerOverride, authorizedApiKeys, values])
   const pagination = response && response.status < 400 && !response.bodyTruncated ? readPagination(response.body) : null
   const canChangePage = endpoint.method === 'GET' && !sending && lastRequest === requestKey(parameterValues)
     && endpoint.params.some((parameter) => parameter.in === 'query' && parameter.name === 'page')
   const settings = readEnvironmentSession(environment?.id || '')
   const environmentVariables = Object.fromEntries((environment?.variables || []).map((item) => [item.name, item.value || '']))
-  const hasBearerToken = Boolean(settings.auth.token || settings.secretVariables.access_token
+  const hasBearerToken = Boolean(effectiveBearerOverride || settings.auth.token || settings.secretVariables.access_token
     || settings.secretVariables.bearer_token || settings.secretVariables.token)
   const hasLoginCredentials = Boolean(
-    (environmentVariables.login_account || settings.secretVariables.login_account)
-    && settings.secretVariables.login_password,
+    (environmentVariables.login_account || environmentVariables.account || settings.secretVariables.login_account)
+    && (environmentVariables.login_password || environmentVariables.password || settings.secretVariables.login_password),
   )
   const apiKeySchemes = (endpoint.authSchemes || []).filter((scheme) => scheme.type === 'apiKey' && scheme.paramName
     && ['header', 'query', 'cookie'].includes(scheme.in || ''))
-  const filledApiKey = apiKeySchemes.find((scheme) => (parameterValues[`${scheme.in}:${scheme.paramName}`] || '').trim())
-  const authSource = filledApiKey ? `API Key · ${filledApiKey.paramName}`
-    : hasBearerToken ? 'Bearer Token'
-      : hasLoginCredentials ? '登录变量自动获取'
-        : apiKeySchemes.length ? '未填写 API Key' : '未配置认证'
+  const filledApiKey = apiKeySchemes.find((scheme) => {
+    const key = `${scheme.in}:${scheme.paramName}`
+    return (parameterValues[key] || authorizedApiKeys[key] || '').trim()
+  })
+  const authSource = perRequestBearer ? '临时 Bearer Token（本次）'
+    : sessionBearer ? `Authorize 临时 Bearer${authorized?.label ? ` · ${authorized.label}` : ''}`
+      : filledApiKey ? `API Key · ${filledApiKey.paramName}`
+        : hasBearerToken ? '环境 Bearer Token'
+          : hasLoginCredentials ? '登录变量自动获取'
+            : apiKeySchemes.length ? '未填写 API Key' : '未配置认证'
 
   const send = async (page?: number) => {
     if (!environment?.baseUrl || sending) return
@@ -97,7 +110,11 @@ export function EndpointTryIt({ endpoint, environment, parameterValues, bodyValu
     const valuesFor = (location: string) => ({
       ...Object.fromEntries(apiKeySchemes
         .filter((scheme) => scheme.in === location)
-        .map((scheme) => [scheme.paramName || '', values[`${location}:${scheme.paramName}`] ?? ''])),
+        .map((scheme) => {
+          const key = `${location}:${scheme.paramName}`
+          const raw = (values[key] ?? '').trim() ? values[key] : (authorizedApiKeys[key] ?? '')
+          return [scheme.paramName || '', raw]
+        })),
       ...Object.fromEntries(endpoint.params
         .filter((parameter) => parameter.in === location)
         .map((parameter) => [parameter.name, values[`${parameter.in}:${parameter.name}`] ?? ''])),
@@ -113,11 +130,11 @@ export function EndpointTryIt({ endpoint, environment, parameterValues, bodyValu
         headers: valuesFor('header'),
         cookies: valuesFor('cookie'),
         requestBody: endpoint.body ? requestBody : null,
-        auth: settings.auth,
+        auth: effectiveBearerOverride ? { ...settings.auth, token: effectiveBearerOverride } : settings.auth,
         secretVariables: settings.secretVariables,
         settings: { timeoutSec: settings.timeoutSec },
       }))
-      if (result.environmentVariableUpdate?.environmentId === environment.id) {
+      if (result.environmentVariableUpdate?.environmentId === environment.id && !effectiveBearerOverride) {
         cacheEnvironmentToken(environment.id, environment.baseUrl, result.environmentVariableUpdate.accessToken)
       }
       if (page !== undefined) onPageChange(page)
@@ -137,6 +154,18 @@ export function EndpointTryIt({ endpoint, environment, parameterValues, bodyValu
         <div><h3>在线调试</h3><p>使用当前环境直接发送一次请求，不生成测试报告。</p></div>
       </div>
       <div className="endpoint-try-actions">
+        {onOpenAuthorize && (
+          <button
+            type="button"
+            className={`authorize-btn${isSessionAuthorized ? ' is-active' : ''}`}
+            onClick={onOpenAuthorize}
+            disabled={sending}
+            title="临时填写 Bearer Token / API Key，会话内对所有接口生效"
+          >
+            {isSessionAuthorized ? <LockKeyhole size={13} aria-hidden="true" /> : <LockOpen size={13} aria-hidden="true" />}
+            {isSessionAuthorized ? '已 Authorize' : 'Authorize'}
+          </button>
+        )}
         <button type="button" className="button-quiet" onClick={onReset} disabled={sending}>重置参数</button>
         {environment?.baseUrl ? <button type="button" className="button-primary" onClick={() => void send()} disabled={sending}>
           {sending ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}

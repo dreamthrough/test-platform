@@ -133,6 +133,7 @@ environments = Table(
     Column("auth_type", Text, nullable=False, server_default="bearer"),
     Column("is_active", Integer, nullable=False, server_default="0"),
     Column("variables_json", Text, nullable=False, server_default="[]"),
+    Column("health_json", Text, nullable=True),
     Column("updated_at", Text, nullable=True),
 )
 Index(
@@ -282,6 +283,7 @@ runs = Table(
     Column("kind", Text, nullable=False, server_default="cases"),
     Column("allure_status", Text, nullable=False, server_default="pending"),
     Column("allure_error", Text, nullable=True),
+    Column("context_json", Text, nullable=True),
 )
 
 agent_tasks = Table(

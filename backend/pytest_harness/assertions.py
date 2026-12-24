@@ -248,7 +248,7 @@ def validate_assertions_payload(raw_assertions: Any) -> list[dict[str, Any]]:
         kind = str(item.get("type") or "").strip().lower()
         if kind not in VALID_ASSERTION_TYPES:
             raise ValueError(f"第 {idx} 条断言类型不支持：{kind}")
-        target = str(item.get("target") or "").strip()
+        target = str(item.get("target") or item.get("path") or "").strip()
         operator = str(item.get("operator") or ("lte" if kind == "latency_ms" else "eq")).strip().lower()
         expected = item.get("expected")
         if kind == "jsonpath":

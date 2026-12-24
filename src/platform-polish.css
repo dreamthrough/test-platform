@@ -166,6 +166,229 @@
 .assertion-row__op { width: 136px; flex: none; }
 .assertion-row__target { flex: 1 1 140px; min-width: 120px; font-family: var(--font-mono); }
 .assertion-row__expected { flex: 1 1 140px; min-width: 120px; font-family: var(--font-mono); }
+.assertion-row-wrap { display: grid; gap: 4px; }
+.assertion-row-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 5px 10px;
+  border-radius: var(--r-sm);
+  background: var(--primary-weak);
+  color: var(--primary);
+  font-size: var(--fs-xs);
+}
+.assertion-row-hint.is-warn {
+  background: var(--warning-weak);
+  color: var(--warning);
+}
+.assertion-row-hint code {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+.assertion-path-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.assertion-path-chips__label {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.assertion-path-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color .14s var(--ease), color .14s var(--ease), background .14s var(--ease);
+}
+.assertion-path-chip:hover {
+  border-color: var(--primary);
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+.assertion-path-chip code { font-family: var(--font-mono); }
+.assertion-response-sample {
+  display: grid;
+  gap: 6px;
+}
+.assertion-response-sample__label {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.assertion-response-sample pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 用例 ID 标签（列表与详情页） ---------- */
+.case-id-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  height: 18px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  vertical-align: 1px;
+  cursor: pointer;
+  transition: border-color .14s var(--ease), color .14s var(--ease), background .14s var(--ease);
+}
+.case-id-chip:hover {
+  border-color: var(--primary);
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+.workbench-subtitle-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+.workbench-subtitle-row > p {
+  margin-top: 0 !important;
+}
+.workbench-case-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  background: var(--bg-subtle);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color .14s var(--ease), color .14s var(--ease), background .14s var(--ease);
+}
+.workbench-case-id:hover {
+  border-color: var(--primary);
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+.workbench-case-id code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.workbench-case-id:hover code {
+  color: var(--primary);
+}
+
+/* ---------- 用例生成实时进度与日志面板 ---------- */
+.gen-progress {
+  display: grid;
+  gap: 7px;
+  padding: 9px 11px;
+  border: 1px solid #c7d2fe;
+  border-radius: var(--r-md);
+  background: #f8faff;
+}
+.gen-progress__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.gen-progress__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.gen-progress__status strong {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gen-progress__status svg {
+  color: var(--primary);
+  flex: none;
+}
+.gen-progress__meta {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.gen-progress__bar {
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: #e2e8f0;
+  overflow: hidden;
+}
+.gen-progress__bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width .28s ease;
+}
+.gen-progress__bar > i.is-running {
+  background-image: linear-gradient(90deg, var(--primary) 0%, #4f7cff 50%, var(--primary) 100%);
+  background-size: 200% 100%;
+  animation: gen-shimmer 1.4s linear infinite;
+}
+@keyframes gen-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: 0 0; }
+}
+.gen-progress__logs {
+  max-height: 96px;
+  overflow-y: auto;
+  display: grid;
+  gap: 3px;
+  padding-top: 4px;
+  border-top: 1px dashed #dbe4ff;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.gen-progress__log {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.gen-progress__log > span:first-child {
+  color: var(--muted);
+  flex: none;
+}
+.gen-progress__log.is-done {
+  color: var(--success);
+  font-weight: 500;
+}
+.gen-progress__log.is-error {
+  color: var(--danger);
+  font-weight: 500;
+}
 
 /* ---------- M3.2 OpenAPI Diff 弹窗 ---------- */
 .diff-list {

@@ -10,7 +10,64 @@ from pydantic import BaseModel, Field
 
 from .db import contains_pattern
 from .project_memory import memory_intent
+from .pytest_harness.assertions import _compare as compare_assertion_value
 from .pytest_harness.variables import VARIABLE_NAME
+
+SENSITIVE_PAYLOAD_MARKERS = (
+    'password', 'passwd', 'token', 'secret', 'authorization',
+    'api_key', 'apikey', 'cookie', 'credential', 'signature',
+)
+
+
+def _safe_agent_payload(value, *, depth: int = 0):
+    if depth > 4:
+        return '...'
+    if isinstance(value, dict):
+        cleaned = {}
+        for k, v in list(value.items())[:25]:
+            key_str = str(k)[:80]
+            if any(marker in key_str.lower() for marker in SENSITIVE_PAYLOAD_MARKERS):
+                cleaned[key_str] = '[已脱敏]'
+            else:
+                cleaned[key_str] = _safe_agent_payload(v, depth=depth + 1)
+        return cleaned
+    if isinstance(value, list):
+        return [_safe_agent_payload(item, depth=depth + 1) for item in value[:10]]
+    if isinstance(value, str):
+        return value[:240]
+    return value
+
+
+def _diagnose_failed_assertion(assertion: dict, preview: dict) -> dict:
+    a_type = str(assertion.get('type', ''))[:32]
+    target = str(assertion.get('target', ''))[:120]
+    operator = str(assertion.get('operator', ''))[:32]
+    expected = assertion.get('expected')
+    entry = {
+        'type': a_type,
+        'target': target,
+        'operator': operator,
+        'expected': _safe_agent_payload(expected),
+        'message': str(assertion.get('message', ''))[:240],
+    }
+    if assertion.get('actual') is not None:
+        entry['actual'] = _safe_agent_payload(assertion.get('actual'))
+    if a_type == 'jsonpath' and target.startswith('$.') and '.' not in target[2:] and isinstance(preview, dict):
+        leaf = target[2:]
+        data_obj = preview.get('data')
+        if isinstance(data_obj, dict) and leaf in data_obj and leaf not in preview:
+            candidate_val = data_obj[leaf]
+            cand_ok, cand_msg = compare_assertion_value(operator, True, candidate_val, expected)
+            entry['candidatePath'] = f'$.data.{leaf}'
+            entry['candidateActual'] = (
+                '[已脱敏]'
+                if any(marker in leaf.lower() for marker in SENSITIVE_PAYLOAD_MARKERS)
+                else _safe_agent_payload(candidate_val)
+            )
+            entry['candidatePassed'] = cand_ok
+            if not cand_ok and cand_msg:
+                entry['candidateMessage'] = cand_msg[:240]
+    return entry
 
 
 PROJECT_PROMPT_PATH = Path(__file__).with_name('prompts') / 'project_agent.md'
@@ -217,16 +274,20 @@ class ProjectData:
                 break
         reports = [self.report_summary(row, first_name, first_method) for row, _parsed, first_name, first_method in matched]
         if details and reports:
-            # Return diagnostic fields only. Request data, raw responses and credentials stay local.
+            # Latest failure summaries stay compact; explicit report lookups include sanitized request/response payloads.
             report = reports[0]
             results = matched[0][1]
             failures = [item for item in results if item.get('outcome') in ('failed', 'error')]
             case_limit, step_limit = (5, 5) if failed_only else (25, 15)
-            report['results'] = [self.result(item, step_limit) for item in (failures or results)[:case_limit]]
+            include_payload = not failed_only
+            report['results'] = [
+                self.result(item, step_limit, include_payload=include_payload)
+                for item in (failures or results)[:case_limit]
+            ]
             report['resultCount'] = len(results)
             report['resultSummaries'] = []
             for index, item in enumerate(results[:case_limit], 1):
-                summary = self.result(item, step_limit)
+                summary = self.result(item, step_limit, include_payload=False)
                 for key in ('steps', 'stepSummaries', 'omittedStepCount', 'omittedDiagnosticStepCount'):
                     summary.pop(key, None)
                 report['resultSummaries'].append({'index': index, **summary})
@@ -236,7 +297,7 @@ class ProjectData:
         return reports
 
     @classmethod
-    def result(cls, item, step_limit):
+    def result(cls, item, step_limit, *, include_payload: bool = False):
         result = {key: item[key] for key in ('id', 'name', 'outcome', 'method', 'expectedStatus', 'actualStatus',
                                              'expectedBusinessCodes', 'actualBusinessCode', 'durationMs', 'preflightBlocked') if key in item}
         if isinstance(path := item.get('path'), str):
@@ -253,6 +314,35 @@ class ProjectData:
             }
         if missing := item.get('missingFields'):
             result['missingFields'] = [field[:120] for field in missing[:20] if isinstance(field, str)]
+        if field_errors := item.get('fieldErrors'):
+            cleaned_errors = [
+                {'field': str(err.get('field', ''))[:120], 'message': str(err.get('message', ''))[:200]}
+                for err in field_errors[:10] if isinstance(err, dict)
+            ]
+            if cleaned_errors:
+                result['fieldErrors'] = cleaned_errors
+        preview = item.get('responsePreview') if isinstance(item.get('responsePreview'), dict) else {}
+        if assertions := item.get('assertionResults'):
+            failed_assertions = [
+                _diagnose_failed_assertion(a, preview)
+                for a in assertions if isinstance(a, dict) and not a.get('passed')
+            ][:15]
+            if failed_assertions:
+                result['failedAssertions'] = failed_assertions
+        if include_payload and item.get('outcome') in ('failed', 'error'):
+            req = item.get('requestDetails')
+            if isinstance(req, dict):
+                if req.get('body') is not None:
+                    result['requestBody'] = _safe_agent_payload(req['body'])
+                if req.get('query'):
+                    result['requestQuery'] = _safe_agent_payload(req['query'])
+            if preview:
+                result['responsePreview'] = _safe_agent_payload(preview)
+                top_keys = [str(k)[:60] for k in list(preview.keys())[:20]]
+                structure: dict[str, list[str]] = {'keys': top_keys}
+                if isinstance(preview.get('data'), dict):
+                    structure['dataKeys'] = [str(k)[:60] for k in list(preview['data'].keys())[:30]]
+                result['responseStructure'] = structure
         if isinstance(message := item.get('message'), str):
             variable = message.removeprefix('当前环境未配置变量：')
             if variable != message and len(variable) <= 120 and VARIABLE_NAME.fullmatch(variable):
@@ -262,9 +352,9 @@ class ProjectData:
         if step_limit and (steps := item.get('steps')):
             failures = [step for step in steps if step.get('outcome') in ('failed', 'error')]
             result['stepCount'] = len(steps)
-            result['steps'] = [cls.result(step, step_limit=0) for step in (failures or steps)[:step_limit]]
+            result['steps'] = [cls.result(step, step_limit=0, include_payload=include_payload) for step in (failures or steps)[:step_limit]]
             result['stepSummaries'] = [
-                {'index': index, **cls.result(step, step_limit=0)}
+                {'index': index, **cls.result(step, step_limit=0, include_payload=False)}
                 for index, step in enumerate(steps[:step_limit], 1)
             ]
             result['omittedStepCount'] = max(0, len(steps) - step_limit)
@@ -316,7 +406,146 @@ class ProjectData:
         return {'candidateKeys': valid_assets, 'environmentIds': valid_environments}
 
 
-def chat_with_project(message, history, attachment, project, ask, *, project_memory, memory_scope='local-api', allow_run=False):
+def offline_report_analysis(connection, project_id: str, goal: str, *, project_memories: list[str] | None = None) -> dict:
+    """Produce a structured local root-cause report analysis when no external LLM is configured."""
+    ids = report_ids_in_text(goal)
+    row = None
+    if ids:
+        row = connection.execute(
+            'SELECT * FROM runs WHERE project_id=? AND lower(id)=lower(?)',
+            (project_id, ids[0]),
+        ).fetchone()
+    if row is None:
+        row = connection.execute(
+            "SELECT * FROM runs WHERE project_id=? AND status IN ('failed', 'error') ORDER BY started_at DESC, id DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+    if row is None:
+        row = connection.execute(
+            'SELECT * FROM runs WHERE project_id=? ORDER BY started_at DESC, id DESC LIMIT 1',
+            (project_id,),
+        ).fetchone()
+    if row is None:
+        return {'answer': '当前项目暂无可分析的测试报告。请先执行用例，或在右上角「接入 AI」配置模型后再试。'}
+
+    run_id = row['id']
+    try:
+        results = json.loads(row['results_json'] or '[]')
+    except (TypeError, ValueError):
+        results = []
+    failures = [item for item in results if isinstance(item, dict) and item.get('outcome') in ('failed', 'error')]
+
+    status_label = '通过' if row['status'] == 'passed' else '失败' if row['status'] == 'failed' else str(row['status'])
+    lines = [
+        f"报告 `{run_id}`（{row['name']}）执行结果：**{status_label}**（环境：{row['environment_name']}，通过 {row['pass_count']} / 共 {row['case_total']} 条，失败 {row['fail_count']} 条）。"
+    ]
+    if not failures:
+        lines.append('本次执行未发现失败用例。如需进一步分析耗时趋势或覆盖盲区，可在右上角「接入 AI」配置模型后提问。')
+        return {'answer': '\n'.join(lines), 'reportIds': [run_id]}
+
+    suggestions: list[str] = []
+    memory_candidates: list[str] = []
+    lines.append('\n**失败原因定位：**')
+    for idx, item in enumerate(failures[:8], 1):
+        name = item.get('name') or item.get('path') or f'用例 {idx}'
+        method = item.get('method') or ''
+        path = str(item.get('path') or '').split('?', 1)[0]
+        reasons: list[str] = []
+        actual_status = item.get('actualStatus')
+        expected_status = item.get('expectedStatus')
+        if actual_status is not None and expected_status is not None and actual_status != expected_status:
+            reasons.append(f'HTTP 状态码不符：实际 {actual_status}，预期 {expected_status}')
+            memory_candidates.append(f'接口 {method} {path} 在「{name}」场景实际返回 HTTP {actual_status}（预期 {expected_status}），编写用例需核对状态码契约。')
+            if actual_status in (401, 403):
+                suggestions.append('检查测试环境中的鉴权配置（Bearer Token / 账号密码）是否有效或已过期。')
+            elif actual_status >= 500:
+                suggestions.append('目标服务返回 5xx 异常，请结合服务端日志排查接口本身故障。')
+        actual_code = item.get('actualBusinessCode')
+        expected_codes = item.get('expectedBusinessCodes') or []
+        if expected_codes and (actual_code is None or str(actual_code) not in [str(c) for c in expected_codes]):
+            reasons.append(f'业务码不符：实际 {actual_code if actual_code is not None else "未返回"}，预期 {" / ".join(map(str, expected_codes))}')
+            memory_candidates.append(f'接口 {method} {path} 在「{name}」场景返回业务码 {actual_code}（预期 {" / ".join(map(str, expected_codes))}），需核对业务码断言。')
+        if missing := item.get('missingFields'):
+            reasons.append('缺少必填字段：' + '、'.join(map(str, missing[:10])))
+            suggestions.append('在用例编辑器中补齐缺失的必填参数或环境变量。')
+        if field_errors := item.get('fieldErrors'):
+            formatted_fe = '；'.join(f"{e.get('field')}：{e.get('message')}" for e in field_errors[:5] if isinstance(e, dict))
+            if formatted_fe:
+                reasons.append(f'字段校验失败：{formatted_fe}')
+        preview = item.get('responsePreview') if isinstance(item.get('responsePreview'), dict) else {}
+        req_body = (item.get('requestDetails') or {}).get('body') if isinstance(item.get('requestDetails'), dict) else None
+        for assertion in item.get('assertionResults') or []:
+            if not isinstance(assertion, dict) or assertion.get('passed'):
+                continue
+            diag = _diagnose_failed_assertion(assertion, preview)
+            a_type = diag['type']
+            target = diag['target']
+            msg = diag['message'] or '断言未通过'
+            reasons.append(f'自定义断言失败 [{a_type}] `{target}`：{msg}')
+            if 'candidatePath' in diag:
+                cand_path = diag['candidatePath']
+                cand_actual = diag.get('candidateActual')
+                leaf = target[2:]
+                req_val = req_body.get(leaf) if isinstance(req_body, dict) and leaf in req_body else None
+                memory_candidates.insert(
+                    0,
+                    f'接口 {method} {path} 响应业务字段位于 $.data.* 下（如 {cand_path}），非根路径 {target}，编写 JSONPath 断言时应使用 $.data.<字段名>。',
+                )
+                if diag.get('candidatePassed'):
+                    suggestions.append(
+                        f'用例「{name}」中的断言路径 `{target}` 在响应顶层不存在；实际字段位于 `{cand_path}`（值为 `{cand_actual}`，已满足当前断言规则），仅需将断言路径改为 `{cand_path}`。'
+                    )
+                else:
+                    req_hint = f'（请求体中传入的 `{leaf}` 也是 `{req_val}`）' if req_val is not None else ''
+                    suggestions.append(
+                        f'用例「{name}」中的断言 `{target}` 同时存在路径与值两处问题：字段位于 `{cand_path}`，且实际返回值为 `{cand_actual}`{req_hint}，与预期 `{diag.get("expected")}` 不符；需将断言路径改为 `{cand_path}`，并同步修改请求体参数或断言预期值。'
+                    )
+        if not reasons:
+            steps = [s for s in (item.get('steps') or []) if isinstance(s, dict) and s.get('outcome') in ('failed', 'error')]
+            if steps:
+                first_step = steps[0]
+                reasons.append(f"失败步骤「{first_step.get('name', '步骤')}」：{first_step.get('message') or '执行未通过'}")
+            elif item.get('message'):
+                reasons.append(str(item['message']))
+            else:
+                reasons.append('执行未通过，请查看报告详情中的请求与响应数据')
+        lines.append(f'{idx}. **{name}**（`{method} {path}`）\n   - ' + '\n   - '.join(reasons))
+
+    if not suggestions:
+        suggestions.append('核对用例预期状态码、业务码与自定义断言规则是否与接口实际返回结构一致，修正后在报告页点击「重新执行」验证。')
+    lines.append('\n**修复建议：**')
+    for tip in dict.fromkeys(suggestions):
+        lines.append(f'- {tip}')
+    if project_memories:
+        matched_memories = [
+            m for m in project_memories
+            if any(k in m for k in ('$.data', '断言', '错误码', '去重'))
+            or any((item.get('path') or '') in m for item in failures if item.get('path'))
+        ]
+        if matched_memories:
+            lines.append('\n**参考项目记忆：**')
+            for note in matched_memories[:3]:
+                lines.append(f'- {note}')
+    lines.append('\n（以上为本地结构化规则诊断；如需更深入的 AI 归因分析，可在右上角「接入 AI」配置模型。）')
+    reply: dict = {'answer': '\n'.join(lines), 'reportIds': [run_id]}
+    if memory_candidates:
+        reply['memorySuggestion'] = memory_candidates[0][:300]
+    return reply
+
+
+def _derive_memory_suggestion(answer: str, report_ids: list[str]) -> str | None:
+    if not report_ids or not answer:
+        return None
+    if '$.data.' in answer:
+        return '本项目接口响应业务字段位于 $.data.* 下（非根路径），编写 JSONPath 断言时应使用 $.data.<字段名>。'
+    for line in answer.splitlines():
+        cleaned = re.sub(r'^[\s\-*•\d.、]+', '', line).strip()
+        if any(k in cleaned for k in ('建议', '应改为', '应使用', '需要', '改为')) and 12 <= len(cleaned) <= 240:
+            return cleaned
+    return None
+
+
+def chat_with_project(message, history, attachment, project, ask, *, project_memory, memory_scope='local-api', allow_run=False, project_memories: list[str] | None = None):
     intent = memory_intent(message)
     instruction = {
         'instructions': load_project_prompt(),
@@ -333,6 +562,8 @@ def chat_with_project(message, history, attachment, project, ask, *, project_mem
         'lookupResults': [],
         'memoryResults': [],
     }
+    if project_memories:
+        instruction['projectMemories'] = [str(m)[:500] for m in project_memories[:20] if str(m).strip()]
     if not allow_run:
         instruction['actions'].pop('propose_run')
     if intent:
@@ -376,4 +607,9 @@ def chat_with_project(message, history, attachment, project, ask, *, project_mem
 
 def agent_reply(project, answer):
     report_ids = project.report_ids_in(answer)
-    return {'answer': answer, **({'reportIds': report_ids} if report_ids else {})}
+    suggestion = _derive_memory_suggestion(answer, report_ids)
+    return {
+        'answer': answer,
+        **({'reportIds': report_ids} if report_ids else {}),
+        **({'memorySuggestion': suggestion} if suggestion else {}),
+    }

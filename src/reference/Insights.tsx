@@ -2,8 +2,8 @@ import { useContext, useEffect, useState } from 'react'
 import { Empty, Frame, Icon, Method, Platform, Primary, RunDonut, Select, Tag, percent } from './Layout'
 import { Bar, Stat, Table } from './Table'
 import { Modal } from '../WorkbenchUI'
-import { api } from '../lib/api'
-import type { AnalyticsTrends, Endpoint, RunSummary, TestEnvironment, TestFlow } from '../types'
+import { api, jsonBody } from '../lib/api'
+import type { AnalyticsTrends, DependencyGraphData, Endpoint, FlowDraftSeed, RunSummary, TestEnvironment, TestFlow } from '../types'
 
 const day = (ms:number) => new Date(ms + 8*3600000).toISOString().slice(0,10)
 function average(rows:RunSummary[]) {
@@ -240,37 +240,339 @@ export function CoveragePage({endpoints,onGenerate,onSingle}:{endpoints:Endpoint
   </Frame>
 }
 
-export function DependenciesPage({flows,endpoints,onCreate,onEdit}:{flows:TestFlow[];endpoints:Endpoint[];onCreate:()=>void;onEdit:(f:TestFlow)=>void}) {
+export function DependenciesPage({flows,endpoints,onCreate,onCreateDraft,onEdit}:{flows:TestFlow[];endpoints:Endpoint[];onCreate:()=>void;onCreateDraft:(draft:FlowDraftSeed)=>void;onEdit:(f:TestFlow)=>void}) {
+  const {notify} = useContext(Platform)
+  const [mode,setMode] = useState<'auto'|'flows'>('auto')
+  const [graph,setGraph] = useState<DependencyGraphData|null>(null)
+  const [loading,setLoading] = useState(false)
+  const [building,setBuilding] = useState('')
+  const [moduleFilter,setModuleFilter] = useState('')
+  const [search,setSearch] = useState('')
+  const [edgeFilter,setEdgeFilter] = useState<'data'|'all'>('data')
+  const [selectedNodeId,setSelectedNodeId] = useState('')
   const [id,setId] = useState('')
   const [index,setIndex] = useState(0)
+
+  useEffect(() => {
+    let active = true
+    setLoading(true)
+    void api<DependencyGraphData>('/dependencies/graph')
+      .then((data) => {
+        if (!active) return
+        setGraph(data)
+        setSelectedNodeId((cur) => (cur && data.nodes.some((n) => n.id === cur)) ? cur : (data.nodes.find((n) => n.dataInCount > 0)?.id || data.nodes[0]?.id || ''))
+      })
+      .catch(() => { if (active) setGraph(null) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [endpoints.length, flows.length])
+
+  const buildFromTarget = async (targetEndpointId: string, label?: string) => {
+    if (building) return
+    setBuilding(targetEndpointId)
+    try {
+      const draft = await api<FlowDraftSeed>('/dependencies/build-flow', jsonBody({ targetEndpointId, includePrerequisites: true }))
+      notify(`已根据依赖图谱生成「${draft.name}」（${draft.steps.length} 步，自动串联 ${draft.wires?.length || 0} 处变量）`)
+      onCreateDraft(draft)
+    } catch (reason) {
+      notify(reason instanceof Error ? reason.message : `生成${label || ''}流程失败`)
+    } finally {
+      setBuilding('')
+    }
+  }
+
+  const buildFromChain = async (endpointIds: string[], name: string, key: string) => {
+    if (building) return
+    setBuilding(key)
+    try {
+      const draft = await api<FlowDraftSeed>('/dependencies/build-flow', jsonBody({ endpointIds, includePrerequisites: true, name }))
+      notify(`已按推荐链路生成「${draft.name}」（${draft.steps.length} 步，自动串联 ${draft.wires?.length || 0} 处变量）`)
+      onCreateDraft(draft)
+    } catch (reason) {
+      notify(reason instanceof Error ? reason.message : '生成推荐流程失败')
+    } finally {
+      setBuilding('')
+    }
+  }
+
+  const allNodes = graph?.nodes || []
+  const allEdges = graph?.edges || []
+  const visibleNodes = allNodes.filter((n) => {
+    if (moduleFilter && n.module !== moduleFilter) return false
+    const q = search.trim().toLowerCase()
+    if (q && !`${n.method} ${n.path} ${n.summary} ${n.module}`.toLowerCase().includes(q)) return false
+    if (!moduleFilter && !q && edgeFilter === 'data') {
+      return n.isLogin || n.dataInCount > 0 || n.dataOutCount > 0
+    }
+    return true
+  }).slice(0, 36)
+  const visibleNodeIds = new Set(visibleNodes.map((n) => n.id))
+  const visibleEdges = allEdges.filter((e) => {
+    if (!visibleNodeIds.has(e.from) || !visibleNodeIds.has(e.to)) return false
+    if (edgeFilter === 'data' && e.kind === 'auth') return false
+    return true
+  })
+
+  const activeNode = allNodes.find((n) => n.id === selectedNodeId) || visibleNodes[0] || allNodes[0]
+  const nodeById = new Map(allNodes.map((n) => [n.id, n]))
+  const upstreamEdges = activeNode ? allEdges.filter((e) => e.to === activeNode.id) : []
+  const downstreamEdges = activeNode ? allEdges.filter((e) => e.from === activeNode.id) : []
+
+  const layerMap = new Map<number, typeof visibleNodes>()
+  for (const node of visibleNodes) {
+    const arr = layerMap.get(node.layer) || []
+    arr.push(node)
+    layerMap.set(node.layer, arr)
+  }
+  const sortedLayers = [...layerMap.keys()].sort((a, b) => a - b)
+  const nodePos = new Map<string, { x: number; y: number }>()
+  const NODE_W = 176, NODE_H = 66, COL_GAP = 54, ROW_GAP = 22
+  let maxRows = 1
+  sortedLayers.forEach((layer, colIdx) => {
+    const colNodes = layerMap.get(layer) || []
+    maxRows = Math.max(maxRows, colNodes.length)
+    colNodes.forEach((n, rowIdx) => {
+      nodePos.set(n.id, { x: 20 + colIdx * (NODE_W + COL_GAP), y: 24 + rowIdx * (NODE_H + ROW_GAP) })
+    })
+  })
+  const svgW = Math.max(760, sortedLayers.length * (NODE_W + COL_GAP) + 20)
+  const svgH = Math.max(360, maxRows * (NODE_H + ROW_GAP) + 48)
+
   const flow = flows.find(f=>f.id===id) || flows[0]
   const steps = flow?.steps || []
   const item = steps[index] || steps[0]
-  const count = flows.reduce((n,f)=>n+Math.max(f.stepCount-1,0),0)
-  const link = (i:number)=>steps[i]?.name || '—'
-  const missing = steps.filter(s=>!endpoints.some(e=>e.id===s.endpointId || (e.path===s.path && e.method===s.method)))
-  return <Frame count={'已识别 '+count+' 条依赖'} actions={<Primary icon="flow" onClick={onCreate}>按图谱生成流程</Primary>}>
-    <div className="split split--wide"><div className="card"><div className="card__head"><div className="card__title">接口依赖关系</div><span className="card__sub">箭头由上游指向下游，橙线表示数据传递，灰线表示调用顺序</span><span className="topbar__spacer"/>
-      <Select label="业务流程" value={flow?.id || ''} set={v=>{setId(v);setIndex(0)}}>{flows.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}{!flow && <option>暂无流程</option>}</Select></div>
-      <div className="card__body">
-        {steps.length ? <div className="graph"><svg viewBox={'0 0 760 '+Math.max(420,Math.ceil(steps.length/3)*146+55)} width="100%" role="group" aria-label="接口依赖图">
-          <defs>{['#8a9099','#b45309'].map((c,i)=><marker id={'arrow'+i} key={i} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill={c}/></marker>)}</defs>
-          {steps.map((s,i)=>{
-            const row = Math.floor(i/3), reverse=row%2, col=reverse ? 2-i%3 : i%3
-            const x = 28+250*col,y=56+146*row
-            const data = s.captures?.some(c=>JSON.stringify(steps[i+1] || {}).includes(c.name))
-            return <g key={i} transform={'translate('+x+' '+y+')'} role="button" tabIndex={0} onClick={()=>setIndex(i)} onKeyDown={e=>{if(e.key==='Enter') setIndex(i)}} style={{cursor:'pointer'}}>
-              {i<steps.length-1 && <path d={i%3===2?'M99 80v66':reverse?'M0 40h-52':'M198 40h52'} stroke={data?'#b45309':'#8a9099'} strokeWidth="1.5" markerEnd={'url(#arrow'+(data?1:0)+')'}/>}
-              <rect width="198" height="80" rx="10" fill={i===index?'#eef2ff':'#fafbfc'} stroke={i===index?'#1d4ed8':'#d5d9de'}/>
-              <title>{s.method} {s.path} · {s.name}</title><text x="14" y="26" fontSize="13" fill="#0f6b48" fontFamily="Menlo,monospace" fontWeight="700">{(s.method+' '+s.path).slice(0,21)}</text><text x="14" y="48" fontSize="13" fill="#1f2328">{s.name.slice(0,12)}</text><text x="14" y="66" fontSize="11" fill="#6b7280">步骤 {i+1} · {i===index?'当前选中':'HTTP '+s.expectedStatus}</text>
-            </g>
-          })}</svg></div> : <div className="empty"><span className="empty__icon"><Icon name="graph"/></span><p className="empty__title">暂无业务流程</p><p className="empty__desc">保存流程后，这里会显示接口调用顺序和变量传递。</p><div className="empty__actions"><button className="btn" onClick={onCreate}>新建流程</button></div></div>}
-        <div className="row small muted">→ 调用顺序　<span style={{color:'var(--warning)'}}>→ 数据传递</span></div>
-      </div></div>
-      <div className="stack-4"><div className="card"><div className="card__head"><div className="card__title">{item ? item.method+' '+item.path : '接口详情'}</div><span className="grow"/><Tag value="当前选中"/></div>
-        <div className="card__body"><dl className="kv"><dt>上游接口</dt><dd>{link(index-1)}</dd><dt>下游接口</dt><dd>{link(index+1)}</dd><dt>传递字段</dt><dd>{item?.captures?.map(c=>c.name).join('、') || '—'}</dd></dl><hr className="divider" style={{marginBlock:16}}/>
-          <div className="stack-4"><a className="btn" href="#/interfaces"><Icon name="api"/>查看接口定义</a><a className="btn btn--primary" href={item?.endpointId?'#/cases?endpoint='+encodeURIComponent(item.endpointId):'#/cases'}><Icon name="list"/>查看关联用例</a>{flow && <button className="btn" onClick={()=>onEdit(flow)}>编辑当前流程</button>}</div></div></div>
-        <div className="card"><div className="card__head"><div className="card__title">依赖风险</div></div><ul className="list">{missing.map((s,i)=><li key={i}><Tag value="待验证"/>{s.name} 未匹配接口定义</li>)}</ul>{!missing.length && <Empty>{flow?'已匹配当前流程接口定义':'暂无分析结果'}</Empty>}</div>
+  const flowAnalysis = flow && graph?.flowAnalysis ? graph.flowAnalysis[flow.id] : undefined
+  const flowDataEdges = flowAnalysis?.dataEdges || []
+  const flowRisks = flowAnalysis?.risks || []
+  const stats = graph?.stats
+  const headerCount = stats
+    ? `${stats.nodeCount} 个接口 · ${stats.dataEdgeCount} 条数据依赖 · ${stats.authEdgeCount} 条鉴权依赖`
+    : '正在解析接口依赖…'
+
+  const openEndpointDetail = (endpointId?: string | null) => {
+    if (!endpointId) {
+      location.hash = '/interfaces'
+      return
+    }
+    location.hash = '/interfaces?endpoint=' + encodeURIComponent(endpointId)
+  }
+
+  const endpointDetailHref = (endpointId?: string | null) => (
+    endpointId ? '#/interfaces?endpoint=' + encodeURIComponent(endpointId) : '#/interfaces'
+  )
+
+  const resolveStepEndpointId = (step?: TestFlow['steps'][number]) => {
+    if (!step) return null
+    if (step.endpointId && endpoints.some((e) => e.id === step.endpointId)) return step.endpointId
+    return endpoints.find((e) => e.method === step.method && e.path === step.path)?.id || step.endpointId || null
+  }
+  const stepPos = (i: number) => {
+    const row = Math.floor(i / 3), reverse = row % 2, col = reverse ? 2 - i % 3 : i % 3
+    return { x: 28 + 250 * col, y: 56 + 146 * row, row, reverse, col }
+  }
+
+  return <Frame count={headerCount} actions={
+    <div className="row" style={{gap:8}}>
+      {activeNode && mode === 'auto' && <Primary icon="sparkle" disabled={!!building} onClick={() => void buildFromTarget(activeNode.id, activeNode.summary)}>{building === activeNode.id ? '正在编排…' : '以选中接口生成流程'}</Primary>}
+      <button className="btn" onClick={onCreate}><Icon name="flow"/>空白新建流程</button>
+    </div>
+  }>
+    <div className="split split--wide">
+      <div className="stack-4">
+        <div className="card">
+          <div className="card__head">
+            <div className="row" style={{gap:8, flexWrap:'wrap'}}>
+              <div className="dep-mode-tabs" role="tablist">
+                <button type="button" role="tab" aria-selected={mode === 'auto'} className={'tab' + (mode === 'auto' ? ' is-active' : '')} onClick={() => setMode('auto')}>接口依赖图谱（自动解析）</button>
+                <button type="button" role="tab" aria-selected={mode === 'flows'} className={'tab' + (mode === 'flows' ? ' is-active' : '')} onClick={() => setMode('flows')}>已有业务流分析 ({flows.length})</button>
+              </div>
+            </div>
+            <span className="topbar__spacer"/>
+            {mode === 'auto' ? <div className="row" style={{gap:6, flexWrap:'wrap'}}>
+              <input className="dep-search-input" type="search" placeholder="筛选路径/名称…" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <Select label="模块" value={moduleFilter} set={setModuleFilter}>
+                <option value="">核心依赖链路</option>
+                {(graph?.modules || []).map((m) => <option key={m} value={m}>{m}</option>)}
+              </Select>
+              <Select label="边类型" value={edgeFilter} set={(v) => setEdgeFilter(v as 'data'|'all')}>
+                <option value="data">数据 + 生命周期</option>
+                <option value="all">含鉴权依赖</option>
+              </Select>
+            </div> : <Select label="业务流程" value={flow?.id || ''} set={v=>{setId(v);setIndex(0)}}>{flows.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}{!flow && <option>暂无流程</option>}</Select>}
+          </div>
+
+          <div className="card__body">
+            {mode === 'auto' ? (
+              loading && !graph ? <Empty>正在解析接口文档依赖关系…</Empty> :
+              visibleNodes.length ? <>
+                <div className="graph dep-graph-scroll">
+                  <svg viewBox={`0 0 ${svgW} ${svgH}`} width={svgW} height={svgH} role="group" aria-label="自动解析接口依赖图">
+                    <defs>
+                      <marker id="dep-arr-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#c25e00"/></marker>
+                      <marker id="dep-arr-auth" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z" fill="#3b82f6"/></marker>
+                      <marker id="dep-arr-life" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z" fill="#94a3b8"/></marker>
+                    </defs>
+                    {visibleEdges.map((ed, idx) => {
+                      const a = nodePos.get(ed.from), b = nodePos.get(ed.to)
+                      if (!a || !b) return null
+                      const highlight = activeNode && (ed.from === activeNode.id || ed.to === activeNode.id)
+                      const x1 = a.x + NODE_W, y1 = a.y + NODE_H / 2
+                      const x2 = b.x, y2 = b.y + NODE_H / 2
+                      const dx = Math.max(36, Math.abs(x2 - x1) * 0.45)
+                      const pathD = x2 >= x1
+                        ? `M${x1} ${y1} C${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
+                        : `M${a.x + NODE_W / 2} ${a.y + NODE_H} C${a.x + NODE_W / 2} ${a.y + NODE_H + 36}, ${b.x + NODE_W / 2} ${b.y - 36}, ${b.x + NODE_W / 2} ${b.y}`
+                      const color = ed.kind === 'data' ? '#c25e00' : ed.kind === 'auth' ? '#3b82f6' : '#94a3b8'
+                      const marker = ed.kind === 'data' ? 'url(#dep-arr-data)' : ed.kind === 'auth' ? 'url(#dep-arr-auth)' : 'url(#dep-arr-life)'
+                      return <g key={`${ed.from}-${ed.to}-${ed.label}-${idx}`} opacity={activeNode && !highlight ? 0.25 : 0.92}>
+                        <path d={pathD} fill="none" stroke={color} strokeWidth={highlight ? 2.1 : 1.3} strokeDasharray={ed.kind === 'auth' ? '4 3' : undefined} markerEnd={marker} />
+                        {highlight && ed.kind === 'data' && <text x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 5} fontSize="10.5" fill="#9a3412" textAnchor="middle" fontFamily="Menlo,monospace">{ed.label}</text>}
+                      </g>
+                    })}
+                    {visibleNodes.map((n) => {
+                      const pos = nodePos.get(n.id)!
+                      const isSel = activeNode?.id === n.id
+                      const isRelated = activeNode && (upstreamEdges.some((e) => e.from === n.id) || downstreamEdges.some((e) => e.to === n.id))
+                      return <g key={n.id} transform={`translate(${pos.x} ${pos.y})`} role="button" tabIndex={0} style={{cursor:'pointer'}}
+                        opacity={activeNode && !isSel && !isRelated ? 0.55 : 1}
+                        onClick={() => setSelectedNodeId(n.id)} onKeyDown={(e) => { if (e.key === 'Enter') setSelectedNodeId(n.id) }}>
+                        <rect width={NODE_W} height={NODE_H} rx="8" fill={isSel ? '#eef6f3' : n.isLogin ? '#eff6ff' : '#ffffff'} stroke={isSel ? '#276e57' : isRelated ? '#c25e00' : '#d5d9de'} strokeWidth={isSel ? 2 : 1.2} />
+                        <title>{`${n.method} ${n.path} · ${n.summary}（点击节点选中，点击 URL 路径进入接口详情）`}</title>
+                        <text x="10" y="21" fontSize="11.5" fill={n.method === 'POST' ? '#0f6b48' : n.method === 'DELETE' ? '#b91c1c' : '#1d4ed8'} fontFamily="Menlo,monospace" fontWeight="700" className="dep-node-link" onClick={(e) => { e.stopPropagation(); openEndpointDetail(n.id) }}>{`${n.method} ${n.path}`.slice(0, 22)}</text>
+                        <text x="10" y="40" fontSize="12" fill="#1f2328">{n.summary.slice(0, 12)}</text>
+                        <text x="10" y="56" fontSize="10.5" fill="#6b7280">{n.module} · 入{n.dataInCount}/出{n.dataOutCount}</text>
+                      </g>
+                    })}
+                  </svg>
+                </div>
+                <div className="row small muted" style={{gap:14, marginTop:8, flexWrap:'wrap'}}>
+                  <span style={{color:'#c25e00'}}>→ 数据传递（字段匹配）</span>
+                  <span style={{color:'#3b82f6'}}>⇢ 鉴权依赖（Bearer）</span>
+                  <span>→ 资源生命周期</span>
+                  <span>点击任意节点查看上下游并一键生成前置完整流程</span>
+                </div>
+              </> : <Empty>当前筛选条件无匹配接口，可切换模块或清空搜索词</Empty>
+            ) : (
+              steps.length ? <>
+                <div className="graph"><svg viewBox={'0 0 760 '+Math.max(420,Math.ceil(steps.length/3)*146+75)} width="100%" role="group" aria-label="业务流依赖图">
+                  <defs>{['#8a9099','#b45309'].map((c,i)=><marker id={'arrow'+i} key={i} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill={c}/></marker>)}</defs>
+                  {steps.map((s,i)=>{
+                    const { x, y, reverse } = stepPos(i)
+                    const directData = flowDataEdges.some((e) => e.fromStep === i && e.toStep === i + 1)
+                    return <g key={i} transform={'translate('+x+' '+y+')'} role="button" tabIndex={0} onClick={()=>setIndex(i)} onKeyDown={e=>{if(e.key==='Enter') setIndex(i)}} style={{cursor:'pointer'}}>
+                      {i<steps.length-1 && <path d={i%3===2?'M99 80v66':reverse?'M0 40h-52':'M198 40h52'} stroke={directData?'#b45309':'#8a9099'} strokeWidth="1.5" markerEnd={'url(#arrow'+(directData?1:0)+')'}/>}
+                      <rect width="198" height="80" rx="10" fill={i===index?'#eef2ff':'#fafbfc'} stroke={i===index?'#1d4ed8':'#d5d9de'}/>
+                      <title>{s.method} {s.path} · {s.name}（点击节点选中，点击 URL 路径进入接口详情）</title>
+                      <text x="14" y="26" fontSize="13" fill="#0f6b48" fontFamily="Menlo,monospace" fontWeight="700" className="dep-node-link" onClick={(e) => { e.stopPropagation(); openEndpointDetail(resolveStepEndpointId(s)) }}>{(s.method+' '+s.path).slice(0,21)}</text>
+                      <text x="14" y="48" fontSize="13" fill="#1f2328">{s.name.slice(0,12)}</text>
+                      <text x="14" y="66" fontSize="11" fill="#6b7280">步骤 {i+1} · {i===index?'当前选中':'HTTP '+s.expectedStatus}</text>
+                    </g>
+                  })}
+                  {flowDataEdges.filter((e) => e.toStep !== e.fromStep + 1).map((e, idx) => {
+                    const a = stepPos(e.fromStep), b = stepPos(e.toStep)
+                    const x1 = a.x + 99, y1 = a.y + 8
+                    const x2 = b.x + 99, y2 = b.y + 8
+                    const cy = Math.min(y1, y2) - 34 - (idx % 3) * 14
+                    return <g key={`cross-${idx}`}>
+                      <path d={`M${x1} ${y1} Q${(x1 + x2) / 2} ${cy}, ${x2} ${y2}`} fill="none" stroke="#b45309" strokeWidth="1.6" strokeDasharray="5 3" markerEnd="url(#arrow1)" />
+                      <text x={(x1 + x2) / 2} y={cy + 10} fontSize="10.5" fill="#9a3412" textAnchor="middle" fontFamily="Menlo,monospace">{e.variable}</text>
+                    </g>
+                  })}
+                </svg></div>
+                <div className="row small muted" style={{gap:14}}><span>→ 调用顺序</span><span style={{color:'var(--warning)'}}>→ 相邻数据传递</span><span style={{color:'var(--warning)'}}>⇢ 跨步骤数据传递（标注变量名）</span></div>
+              </> : <div className="empty"><span className="empty__icon"><Icon name="graph"/></span><p className="empty__title">暂无业务流程</p><p className="empty__desc">可切换到「接口依赖图谱（自动解析）」一键生成流程，或手动新建。</p><div className="empty__actions"><button className="btn" onClick={() => setMode('auto')}>查看自动解析图谱</button><button className="btn" onClick={onCreate}>新建流程</button></div></div>
+            )}
+          </div>
+        </div>
+
+        {mode === 'auto' && (graph?.recommendedFlows?.length || 0) > 0 && <div className="card">
+          <div className="card__head">
+            <div>
+              <div className="card__title">系统自动发现的推荐业务链路</div>
+              <div className="card__sub">基于接口文档的字段生产/消费与资源生命周期自动反推，点击即可一键生成带变量串联的业务流程</div>
+            </div>
+          </div>
+          <ul className="list">
+            {graph!.recommendedFlows.map((rec) => <li key={rec.id} className="dep-rec-row">
+              <div className="dep-rec-info">
+                <div className="row" style={{gap:6, alignItems:'center'}}>
+                  <strong>{rec.name}</strong>
+                  <Tag value={rec.kind === 'e2e' ? '端到端链路' : '增删改查闭环'} />
+                </div>
+                <span className="sub">{rec.description}</span>
+                <div className="dep-rec-chain">{rec.stepsPreview.map((s, idx) => <span key={idx}>{idx > 0 ? ' → ' : ''}<a className="dep-inline-link" href={endpointDetailHref(rec.endpointIds[idx])} title={`查看「${s.summary}」接口详情`}><code>{s.method} {s.path}</code></a></span>)}</div>
+              </div>
+              <button type="button" className="btn btn--primary btn--sm" disabled={!!building} onClick={() => void buildFromChain(rec.endpointIds, rec.name, rec.id)}>
+                {building === rec.id ? '生成中…' : '一键生成流程'}
+              </button>
+            </li>)}
+          </ul>
+        </div>}
+      </div>
+
+      <div className="stack-4">
+        {mode === 'auto' ? <>
+          <div className="card">
+            <div className="card__head">
+              <div className="card__title">{activeNode ? <a className="dep-title-link" href={endpointDetailHref(activeNode.id)} title="进入接口详情页">{`${activeNode.method} ${activeNode.path}`}</a> : '接口详情'}</div>
+              <span className="grow"/>
+              <Tag value="当前选中"/>
+            </div>
+            <div className="card__body">
+              {activeNode ? <>
+                <p style={{margin:'0 0 10px', fontSize:13, color:'var(--muted)'}}>{activeNode.summary} · 模块：{activeNode.module}</p>
+                <dl className="kv">
+                  <dt>上游依赖 ({upstreamEdges.length})</dt>
+                  <dd>{upstreamEdges.length ? upstreamEdges.slice(0, 6).map((e, i) => {
+                    const src = nodeById.get(e.from)
+                    return <div key={i} className="dep-edge-pill" onClick={() => setSelectedNodeId(e.from)}>
+                      <div><a className="dep-inline-link" href={endpointDetailHref(e.from)} onClick={(ev) => ev.stopPropagation()} title="点击 URL 进入该接口详情页"><code>{src ? `${src.method} ${src.path}` : e.from}</code></a>{src?.summary ? <small style={{color:'#6d7e83'}}> · {src.summary}</small> : null}</div>
+                      <span>{e.kind === 'data' ? `传递 ${e.label} (${e.pointer} → ${e.targetParam})` : e.label}</span>
+                    </div>
+                  }) : '无前置依赖（入口接口）'}</dd>
+                  <dt>下游消费 ({downstreamEdges.length})</dt>
+                  <dd>{downstreamEdges.length ? downstreamEdges.slice(0, 6).map((e, i) => {
+                    const dst = nodeById.get(e.to)
+                    return <div key={i} className="dep-edge-pill" onClick={() => setSelectedNodeId(e.to)}>
+                      <div><a className="dep-inline-link" href={endpointDetailHref(e.to)} onClick={(ev) => ev.stopPropagation()} title="点击 URL 进入该接口详情页"><code>{dst ? `${dst.method} ${dst.path}` : e.to}</code></a>{dst?.summary ? <small style={{color:'#6d7e83'}}> · {dst.summary}</small> : null}</div>
+                      <span>{e.kind === 'data' ? `消费 ${e.label}` : e.label}</span>
+                    </div>
+                  }) : '暂无下游依赖'}</dd>
+                  <dt>可提取产出</dt>
+                  <dd>{activeNode.outputs.length ? activeNode.outputs.map((o) => `${o.varName}(${o.pointer})`).join('、') : '—'}</dd>
+                </dl>
+                <hr className="divider" style={{marginBlock:14}}/>
+                <div className="stack-4">
+                  <button type="button" className="btn btn--primary" disabled={!!building} onClick={() => void buildFromTarget(activeNode.id, activeNode.summary)}>
+                    <Icon name="sparkle"/>{building === activeNode.id ? '正在反推并串联…' : '以此接口为终点生成流程'}
+                  </button>
+                  <a className="btn" href={endpointDetailHref(activeNode.id)}><Icon name="api"/>查看接口详情</a>
+                  <a className="btn" href={`#/cases?endpoint=${encodeURIComponent(activeNode.id)}`}><Icon name="list"/>查看关联用例</a>
+                </div>
+              </> : <Empty>点击左侧图谱节点查看依赖详情</Empty>}
+            </div>
+          </div>
+        </> : <>
+          <div className="card">
+            <div className="card__head"><div className="card__title">{item ? <a className="dep-title-link" href={endpointDetailHref(resolveStepEndpointId(item))} title="进入接口详情页">{item.method+' '+item.path}</a> : '接口详情'}</div><span className="grow"/><Tag value="当前选中"/></div>
+            <div className="card__body"><dl className="kv">
+              <dt>上游步骤</dt><dd>{steps[index-1] ? <>{steps[index-1].name} <a className="dep-inline-link" href={endpointDetailHref(resolveStepEndpointId(steps[index-1]))}><code>{steps[index-1].method} {steps[index-1].path}</code></a></> : '—'}</dd>
+              <dt>下游步骤</dt><dd>{steps[index+1] ? <>{steps[index+1].name} <a className="dep-inline-link" href={endpointDetailHref(resolveStepEndpointId(steps[index+1]))}><code>{steps[index+1].method} {steps[index+1].path}</code></a></> : '—'}</dd>
+              <dt>提取变量</dt><dd>{item?.captures?.map(c=>`${c.name}(${c.pointer})`).join('、') || '—'}</dd>
+              <dt>跨步传递</dt><dd>{flowDataEdges.filter((e) => e.fromStep === index || e.toStep === index).map((e) => `步骤${e.fromStep+1}→步骤${e.toStep+1}: ${e.variable}`).join('；') || '—'}</dd>
+            </dl><hr className="divider" style={{marginBlock:16}}/>
+              <div className="stack-4"><a className="btn" href={endpointDetailHref(resolveStepEndpointId(item))}><Icon name="api"/>查看接口详情</a><a className="btn btn--primary" href={item?.endpointId?'#/cases?endpoint='+encodeURIComponent(item.endpointId):'#/cases'}><Icon name="list"/>查看关联用例</a>{flow && <button className="btn" onClick={()=>onEdit(flow)}>编辑当前流程</button>}</div></div>
+          </div>
+          <div className="card">
+            <div className="card__head"><div className="card__title">依赖与阻塞风险诊断</div><span className="grow"/><Tag value={flowRisks.length ? `${flowRisks.length} 项提示` : '健康'}/></div>
+            {flowRisks.length ? <ul className="list">
+              {flowRisks.map((risk, i) => <li key={i}>
+                <Tag value={risk.severity === 'error' ? '阻塞' : risk.severity === 'warning' ? '路径异常' : '提醒'} />
+                <span>{risk.message}</span>
+              </li>)}
+            </ul> : <Empty>{flow ? '变量传递、提取路径与接口定义均校验通过' : '暂无分析结果'}</Empty>}
+          </div>
+        </>}
       </div>
     </div>
   </Frame>
@@ -284,13 +586,28 @@ const defaultSpec = {
       "必选"
     ],
     [
-      "响应体 schema 校验",
-      "必填字段存在、类型一致、枚举值在范围内",
+      "响应包裹路径规范",
+      "业务字段位于 $.data.* 下（统一外层 {code, message, data, traceId}），编写 JSONPath 断言必须使用 $.data.<字段名>（如 $.data.city），避免误写根路径",
       "必选"
     ],
     [
       "业务码断言",
-      "code = 0，message 非空",
+      "正向场景校验 $.code == 0（或文档声明成功码），失败场景按文档校验对应错误业务码（如 10001/10002/20003/20004/20005/10051）",
+      "必选"
+    ],
+    [
+      "失败用例错误码全覆盖",
+      "失败/异常用例必须完整覆盖接口文档 responses 中声明的所有 400/401/403/500 状态码与触发条件（含非法 JSON 语法、损坏 multipart 与故障注入契约）",
+      "必选"
+    ],
+    [
+      "用例生成去重规范",
+      "追加生成或 AI 自动匹配前先核对目标接口已有用例，禁止仅更换测试值或措辞重复创建相同校验条件",
+      "必选"
+    ],
+    [
+      "响应体 schema 校验",
+      "必填字段存在、类型一致、枚举值与边界在范围内",
       "必选"
     ],
     [
@@ -310,11 +627,11 @@ const defaultSpec = {
       "fields": [
         [
           "命名格式",
-          "[服务] 动作_场景_预期"
+          "[模块] 动作_场景_预期"
         ],
         [
           "示例",
-          "[订单] 创建订单_缺必填字段_返回 400"
+          "[认证] 用户登录_账号为空字符串_返回 400 (code=10001)"
         ],
         [
           "用例分层",
@@ -322,7 +639,7 @@ const defaultSpec = {
         ],
         [
           "默认启用",
-          "P0、P1 默认启用；P2 需执行计划显式勾选"
+          "P0、P1 默认启用；5xx 故障注入契约用例默认关闭按需启用"
         ]
       ]
     },
@@ -330,20 +647,20 @@ const defaultSpec = {
       "title": "数据与环境规范",
       "fields": [
         [
+          "特殊账号占位",
+          "账号禁用（403/20005）使用 ${disabled_account}、账号锁定（403/20004）使用 ${locked_account}，禁止写入真实账号凭据"
+        ],
+        [
+          "多文档消歧",
+          "同时存在内置演示文档与真实导入文档重名路径时，优先采用真实导入文档定义"
+        ],
+        [
           "数据隔离",
-          "用例数据必须带 autotest_ 前缀，执行后由夹具清理"
-        ],
-        [
-          "禁止直连",
-          "只能调用对外接口，不直连被测服务的数据库"
-        ],
-        [
-          "环境标签",
-          "仅可在「测试环境 / 预发环境」执行，生产环境只读巡检"
+          "用例数据使用虚构测试值或 autotest_ 前缀，避免污染真实数据"
         ],
         [
           "敏感字段",
-          "手机号、身份证、银行卡在记录中脱敏存储"
+          "密码、Token、手机号、身份证等在报告与记忆中脱敏或通过环境变量注入"
         ]
       ]
     }
@@ -354,6 +671,7 @@ export function SpecPage() {
   const [spec,setSpec] = useState<typeof defaultSpec>(defaultSpec)
   const [draft,setDraft] = useState<{section:number;values:string[]}>()
   const [saving,setSaving] = useState(false)
+  const [syncing,setSyncing] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -363,11 +681,7 @@ export function SpecPage() {
     return () => { active = false }
   }, [])
 
-  const save = async () => {
-    if (!draft || saving) return
-    const next = structuredClone(spec)
-    if (draft.section>=0) next.rules[draft.section]=draft.values
-    else next.sections[-draft.section-1].fields.forEach((field,i)=>field[1]=draft.values[i])
+  const persistSpec = async (next: typeof defaultSpec, message: string) => {
     setSaving(true)
     try {
       const saved = await api<typeof defaultSpec>('/spec-rules', {
@@ -377,24 +691,60 @@ export function SpecPage() {
       })
       setSpec({ rules: saved.rules, sections: saved.sections })
       setDraft(undefined)
-      notify('团队测试规范已保存')
+      notify(message)
     } catch (error) {
       notify(error instanceof Error ? error.message : '无法保存规范')
     } finally {
       setSaving(false)
     }
   }
+
+  const save = async () => {
+    if (!draft || saving) return
+    const next = structuredClone(spec)
+    if (draft.section>=0) next.rules[draft.section]=draft.values
+    else next.sections[-draft.section-1].fields.forEach((field,i)=>field[1]=draft.values[i])
+    await persistSpec(next, '团队测试规范已保存，后续生成与编写用例将自动遵循')
+  }
+
+  const removeRule = async (idx: number) => {
+    if (saving || !window.confirm(`确定删除规范「${spec.rules[idx]?.[0]}」吗？`)) return
+    const next = structuredClone(spec)
+    next.rules.splice(idx, 1)
+    await persistSpec(next, '已删除该条测试规范')
+  }
+
+  const syncFromMemories = async () => {
+    if (syncing) return
+    setSyncing(true)
+    try {
+      const res = await api<typeof defaultSpec & { addedCount: number; memoryCount: number }>('/spec-rules/sync-memories', { method: 'POST' })
+      setSpec({ rules: res.rules, sections: res.sections })
+      notify(res.addedCount > 0 ? `已从项目记忆同步 ${res.addedCount} 条新规范` : `已检查 ${res.memoryCount} 条项目记忆，规范均已同步`)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '同步项目记忆失败')
+    } finally {
+      setSyncing(false)
+    }
+  }
+
   const missing = cases.filter(c=>!c.expectedStatus || !/^\[.+?\]/.test(c.name))
-  return <Frame count={spec.rules.length+' 条规范 · '+missing.length+' 条用例需复核'} actions={<Primary onClick={()=>setDraft({section:spec.rules.length,values:['','','必选']})}>新增规范</Primary>}>
-    <div className="split split--wide"><div className="stack-4"><div className="card"><div className="card__head"><div className="card__title">全局断言规范</div><span className="card__sub">项目级团队测试规范，保存在服务端并跨成员同步</span></div>
-      <ul className="list">{spec.rules.map(([title,desc,level],i)=><li key={i}><span className={'tag '+(level==='必选'?'tag--ok':'tag--warn')}>{level}</span><span className="t">{title}<span>{desc}</span></span><button className="btn--link small" onClick={()=>setDraft({section:i,values:[title,desc,level]})}>编辑</button></li>)}</ul>
+  return <Frame count={spec.rules.length+' 条规范 · '+missing.length+' 条用例需复核'} actions={<div className="row" style={{gap:8}}>
+    <button type="button" className="btn" disabled={syncing} onClick={() => void syncFromMemories()}><Icon name="sparkle"/>{syncing ? '正在同步…' : '从项目记忆同步'}</button>
+    <Primary onClick={()=>setDraft({section:spec.rules.length,values:['','','必选']})}>新增规范</Primary>
+  </div>}>
+    <div className="spec-enforcement-banner">
+      <strong>规范已自动生效：</strong>这里的必选与建议规范会自动注入「AI / Schema 生成测试用例」「AI 生成流程」以及「用例编辑实时校验」，确保生成和编写的用例严格遵守团队约定。
+    </div>
+    <div className="split split--wide"><div className="stack-4"><div className="card"><div className="card__head"><div className="card__title">全局断言与生成规范</div><span className="card__sub">项目级团队测试规范，已与项目记忆和用例生成打通</span></div>
+      <ul className="list">{spec.rules.map(([title,desc,level],i)=><li key={i}><span className={'tag '+(level==='必选'?'tag--ok':'tag--warn')}>{level}</span><span className="t">{title}<span>{desc}</span></span><div className="row" style={{gap:6}}><button className="btn--link small" onClick={()=>setDraft({section:i,values:[title,desc,level]})}>编辑</button><button className="btn--link small danger-text" onClick={()=>void removeRule(i)}>删除</button></div></li>)}</ul>
     </div>{spec.sections.map(({title,fields},i)=><div className="card" key={title}><div className="card__head"><div className="card__title">{title}</div><span className="topbar__spacer"/><button className="btn btn--sm" onClick={()=>setDraft({section:-i-1,values:fields.map(f=>f[1])})}>编辑</button></div>
       <div className="card__body"><dl className="kv">{fields.flatMap(([key,value])=>[<dt key={key}>{key}</dt>,<dd key={key+'-value'}>{value}</dd>])}</dl></div>
     </div>)}</div>
     <div className="stack-4"><div className="card"><div className="card__head"><div className="card__title">规范达标情况</div></div><div className="stack-4 card__body">
       {['状态码断言覆盖','带服务前缀','已验证用例'].map((name,i)=><div key={name}><div className="small">{name}</div><Bar value={percent(cases.filter(c=>i===0 ? c.expectedStatus : i===1 ? /^\[.+?\]/.test(c.name) : c.verified).length,cases.length)}/></div>)}
     </div></div><div className="card"><div className="card__head"><div className="card__title">待复核用例</div><span className="grow"/><span className="small muted">{missing.length} 条</span></div><ul className="list">{missing.slice(0,8).map(c=><li key={c.id}><span className="tag tag--warn">{c.expectedStatus?'命名':'断言'}</span><a className="t" href={'#/cases?selected='+c.id}>{c.name}<span>{c.expectedStatus?'未带服务前缀':'未配置预期状态码'}</span></a></li>)}</ul></div></div></div>
-    {draft && <Modal title="测试规范" subtitle="修改会保存到服务端并在当前项目团队内同步。" onClose={()=>setDraft(undefined)}>
+    {draft && <Modal title="测试规范" subtitle="修改会保存到服务端，并在用例生成与编写时立即生效。" onClose={()=>setDraft(undefined)}>
       {draft.values.map((value,i)=>{
         const change = (v:string)=>setDraft({...draft,values:draft.values.map((old,k)=>i===k?v:old)})
         return <label key={i} className="form-field">{draft.section<0 ? spec.sections[-draft.section-1].fields[i][0] : ['名称','说明','级别'][i]}

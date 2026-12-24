@@ -2,8 +2,8 @@ import { AttachmentButtons, AttachmentPreview, useAgentAttachment } from './Agen
 import { createPortal } from 'react-dom'
 import { Frame } from './reference/Layout'
 import { AgentDrawer, AgentEntry, AgentWelcome } from './AgentDock'
-import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, ArrowRight, CheckCircle2, Clock3, LoaderCircle, Paperclip, Plug, Sparkles } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AlertCircle, ArrowRight, BookmarkPlus, BookMarked, Check, CheckCircle2, Clock3, LoaderCircle, Paperclip, Plug, Sparkles, Trash2 } from 'lucide-react'
 import { clearReceipt, openTaskId, pendingReceipt, rememberTask, startSubmission } from './lib/agentSubmission'
 import { api, ApiError, jsonBody } from './lib/api'
 import { connectionLabel, readAiConnection } from './lib/ai'
@@ -11,35 +11,12 @@ import { TaskPanel, TaskHistory } from './AgentTasks'
 import { formatDate } from './lib/formatDate'
 import { isRunPending, runStatusText } from './lib/reports'
 import { PreflightIssueList } from './WorkbenchUI'
-import type { AgentExecution, AgentTurn, TestCase, TestEnvironment, TestSuite } from './types'
+import type { AgentExecution, AgentTurn, ProjectMemoryItem, RunSummary, TestCase, TestEnvironment, TestSuite } from './types'
 import './agent-workbench.css'
 
 const MAX_GOAL = 2000
-const MEMORY_SCOPE_KEY = 'interface-test.agent.memory-scope'
 
-function readMemoryScope(): string {
-  try {
-    const saved = localStorage.getItem(MEMORY_SCOPE_KEY)
-    if (saved) return saved
-  } catch {
-    // Fall back to the current tab if persistent browser storage is unavailable.
-  }
-  let scope: string = crypto.randomUUID()
-  try {
-    scope = sessionStorage.getItem(MEMORY_SCOPE_KEY) || scope
-    sessionStorage.setItem(MEMORY_SCOPE_KEY, scope)
-  } catch {
-    // The scope is usable for the current mount even if storage is unavailable.
-  }
-  try {
-    localStorage.setItem(MEMORY_SCOPE_KEY, scope)
-  } catch {
-    // The tab's session still carries the scope when available.
-  }
-  return scope
-}
-
-type Reply = Pick<AgentTurn, 'answer' | 'reportIds' | 'taskId' | 'caseCreation'>
+type Reply = Pick<AgentTurn, 'answer' | 'reportIds' | 'memorySuggestion' | 'taskId' | 'caseCreation'>
 type RunProps = {
   cases: TestCase[]; suites: TestSuite[]; environments: TestEnvironment[]; running: boolean
   onManageEnvironments: () => void
@@ -48,15 +25,24 @@ type Props = RunProps & {
   entry: HTMLDivElement | null
   fullPage: boolean
   location: object
+  analyzeReportId?: string | null
+  onConsumeAnalyzeReport?: () => void
+  runs?: RunSummary[]
   goal: string; onGoal: (value: string) => void; ready: boolean
   turns: AgentTurn[]; onTurn: (turn: AgentTurn) => void; onClear: () => void; onConfigure: () => void
   onRetryStatus: (turnId: string) => void
   onDataChanged: () => Promise<void>
 }
 
-export function AgentWorkbench({ entry, fullPage, location, goal, onGoal, turns, onTurn, onClear, ready, onConfigure, onRetryStatus, onDataChanged, ...runProps }: Props) {
+export function AgentWorkbench({ entry, fullPage, location, analyzeReportId, onConsumeAnalyzeReport, runs = [], goal, onGoal, turns, onTurn, onClear, ready, onConfigure, onRetryStatus, onDataChanged, ...runProps }: Props) {
   const [taskId, setTaskId] = useState(() => openTaskId() ?? turns[turns.length - 1]?.taskId)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [memoryOpen, setMemoryOpen] = useState(false)
+  const [memories, setMemories] = useState<ProjectMemoryItem[]>([])
+  const [memoryBusy, setMemoryBusy] = useState(false)
+  const [memoryError, setMemoryError] = useState('')
+  const [memoryDraft, setMemoryDraft] = useState('')
+  const [savedSuggestions, setSavedSuggestions] = useState<Record<string, boolean>>({})
   const [taskRuns, setTaskRuns] = useState<Record<string, string>>({})
   const submission = useRef(pendingReceipt())
   const [recovering, setRecovering] = useState(!!submission.current)
@@ -68,9 +54,56 @@ export function AgentWorkbench({ entry, fullPage, location, goal, onGoal, turns,
   const open = () => { setVisited(true); setDrawerOpen(true) }
   useEffect(() => { setDrawerOpen(false) }, [location])
   const connection = visible ? readAiConnection() : null
-  const memoryScope = useRef<string | null>(null)
+
+  const refreshMemories = useCallback(async () => {
+    try {
+      const res = await api<{ items: ProjectMemoryItem[] }>('/ai/memories')
+      setMemories(res.items || [])
+    } catch {
+      // Keep existing memory state if fetch fails transiently.
+    }
+  }, [])
+
+  useEffect(() => {
+    if (visible && ready) void refreshMemories()
+  }, [visible, ready, refreshMemories])
+
+  const saveMemoryNote = async (content: string, turnId?: string) => {
+    const trimmed = content.trim()
+    if (!trimmed || memoryBusy) return
+    setMemoryBusy(true)
+    setMemoryError('')
+    try {
+      await api<{ item: ProjectMemoryItem | null; message: string }>('/ai/memories', jsonBody({ content: trimmed }))
+      if (turnId) {
+        setSavedSuggestions((prev) => ({ ...prev, [turnId]: true }))
+      } else {
+        setMemoryDraft('')
+      }
+      await refreshMemories()
+    } catch (reason) {
+      setMemoryError(reason instanceof Error ? reason.message : '保存记忆失败')
+    } finally {
+      setMemoryBusy(false)
+    }
+  }
+
+  const removeMemory = async (id: string) => {
+    if (memoryBusy) return
+    setMemoryBusy(true)
+    setMemoryError('')
+    try {
+      await api(`/ai/memories/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      await refreshMemories()
+    } catch (reason) {
+      setMemoryError(reason instanceof Error ? reason.message : '删除记忆失败')
+    } finally {
+      setMemoryBusy(false)
+    }
+  }
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
+  const [pendingPrompt, setPendingPrompt] = useState('')
   const upload = useAgentAttachment(pending, () => setError(''))
   const {payload:attachment, locked} = upload
   const submittedInput = useRef<{ prompt: string; file: typeof upload.item } | null>(null)
@@ -79,6 +112,7 @@ export function AgentWorkbench({ entry, fullPage, location, goal, onGoal, turns,
   const composer = useRef<HTMLTextAreaElement>(null)
   const threadEnd = useRef<HTMLDivElement>(null)
   const request = useRef<AbortController | null>(null)
+  const lastAutoAnalyzedRef = useRef<string | null>(null)
   const hasActiveTask = turns.some(({ execution }) => execution?.state === 'starting' ||
     execution?.state === 'submitted' && !execution.loadFailed && isRunPending(execution.summary.status))
   const canSend = ready && !locked && !upload.invalid && (!!goal.trim() || !!attachment) && goal.length <= MAX_GOAL
@@ -139,11 +173,28 @@ export function AgentWorkbench({ entry, fullPage, location, goal, onGoal, turns,
     if (visible && (pending || turns.length)) threadEnd.current?.scrollIntoView({ block: 'nearest' })
   }, [visible, pending, turns.length])
 
-  async function send() {
-    if (!canSend || request.current) return
+  useEffect(() => {
+    if (!analyzeReportId) {
+      lastAutoAnalyzedRef.current = null
+      return
+    }
+    if (!fullPage || !ready || request.current || lastAutoAnalyzedRef.current === analyzeReportId) return
+    lastAutoAnalyzedRef.current = analyzeReportId
+    const targetRun = runs.find((item) => item.id === analyzeReportId)
+    const prompt = targetRun && targetRun.status === 'passed' && !targetRun.failCount
+      ? `分析报告 ${analyzeReportId} 的执行结果与优化建议`
+      : `分析报告 ${analyzeReportId} 的失败原因并给出修复建议`
+    onConsumeAnalyzeReport?.()
+    void send(prompt)
+  }, [analyzeReportId, fullPage, ready, runs, onConsumeAnalyzeReport])
+
+  async function send(overridePrompt?: string) {
+    const isAuto = typeof overridePrompt === 'string'
+    const prompt = (isAuto ? overridePrompt : goal).trim()
+    if ((!isAuto && !canSend) || (isAuto && (!ready || !prompt)) || request.current) return
     const controller = new AbortController()
     request.current = controller
-    const prompt = goal.trim()
+    const usedAttachment = isAuto ? undefined : attachment
     const displayedPrompt = prompt || '查看附件'
     const history = turns.slice(-5).flatMap((turn) => {
       const run = turn.execution?.state === 'submitted' ? turn.execution.summary : undefined
@@ -155,16 +206,16 @@ export function AgentWorkbench({ entry, fullPage, location, goal, onGoal, turns,
       ]
     })
     setError('')
+    setPendingPrompt(displayedPrompt)
     setPending(true)
     try {
       const activeEnvironment = runProps.environments.find(({ isActive }) => isActive)
       setReceiptMessage('')
-      const input = { goal: prompt, history, attachment, memoryScope: memoryScope.current ??= readMemoryScope(),
-        environmentId: activeEnvironment?.id }
-      submittedInput.current = { prompt, file: upload.item }
-      submission.current = await startSubmission([prompt, attachment, input.environmentId], submission.current)
+      const input = { goal: prompt, history, attachment: usedAttachment, environmentId: activeEnvironment?.id }
+      submittedInput.current = isAuto ? null : { prompt, file: upload.item }
+      submission.current = await startSubmission([prompt, usedAttachment, input.environmentId], submission.current)
       if (controller.signal.aborted) return
-      const { answer, reportIds, taskId: nextId, caseCreation } = await api<Reply>('/ai/chat', {
+      const { answer, reportIds, memorySuggestion, taskId: nextId, caseCreation } = await api<Reply>('/ai/chat', {
         ...jsonBody({ ...input, llm: readAiConnection(), requestId: submission.current.requestId }),
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]),
       })
@@ -175,13 +226,16 @@ export function AgentWorkbench({ entry, fullPage, location, goal, onGoal, turns,
       submission.current = undefined
       clearReceipt()
       setRecovering(false)
-      onTurn({ id: crypto.randomUUID(), prompt: displayedPrompt, attachment: attachment?.name, answer, reportIds,
-        taskId: nextId, caseCreation })
+      onTurn({ id: crypto.randomUUID(), prompt: displayedPrompt, attachment: usedAttachment?.name, answer, reportIds,
+        memorySuggestion, taskId: nextId, caseCreation })
       setTaskId(nextId)
       setHistoryOpen(false)
       if (caseCreation) void onDataChanged()
-      onGoal('')
-      upload.clear()
+      if (answer.startsWith('已记住：') || answer.startsWith('已删除')) void refreshMemories()
+      if (!isAuto) {
+        onGoal('')
+        upload.clear()
+      }
       requestAnimationFrame(() => {
         if (composer.current?.getClientRects().length) composer.current.focus({ preventScroll: true })
       })
@@ -200,7 +254,10 @@ export function AgentWorkbench({ entry, fullPage, location, goal, onGoal, turns,
       } else setError('暂时无法提交，请重试。')
     } finally {
       request.current = null
-      if (!controller.signal.aborted) setPending(false)
+      if (!controller.signal.aborted) {
+        setPending(false)
+        setPendingPrompt('')
+      }
     }
   }
 
@@ -209,6 +266,9 @@ export function AgentWorkbench({ entry, fullPage, location, goal, onGoal, turns,
     <div className="agent-conversation-head">
       {fullPage && <h2><Sparkles size={17} aria-hidden="true" />项目对话</h2>}
       <div className="agent-conversation-actions">
+        <button type="button" className="button-quiet" aria-expanded={memoryOpen} onClick={() => { const next = !memoryOpen; setMemoryOpen(next); if (next) void refreshMemories() }}>
+          <BookMarked size={14} aria-hidden="true" />项目记忆{memories.length > 0 ? ` (${memories.length})` : ''}
+        </button>
         <button type="button" className="button-quiet" aria-expanded={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>任务历史</button>
         {turns.length > 0 && <button type="button" className="button-quiet" disabled={locked || hasActiveTask} onClick={() => { onClear(); setTaskId(undefined); setTaskRuns({}); setReceiptMessage(''); setRecovering(false); clearReceipt(); submission.current = undefined }}>清空对话</button>}
         <button type="button" className={`agent-connection${connection ? ' connected' : ''}`} onClick={onConfigure} disabled={locked}>
@@ -217,6 +277,40 @@ export function AgentWorkbench({ entry, fullPage, location, goal, onGoal, turns,
       </div>
     </div>
 
+    {memoryOpen && <section className="agent-memory-panel" aria-label="项目记忆管理">
+      <div className="agent-memory-head">
+        <div>
+          <strong>项目记忆（{memories.length}）</strong>
+          <small>这里记录的接口约定与排错经验会自动注入「生成测试用例」与「测试 Agent 分析」。</small>
+        </div>
+      </div>
+      <div className="agent-memory-add">
+        <input
+          type="text"
+          value={memoryDraft}
+          onChange={(e) => { setMemoryDraft(e.target.value); setMemoryError('') }}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void saveMemoryNote(memoryDraft) } }}
+          placeholder="记录一条测试规范或排错经验（不含真实密钥），例如：响应业务字段位于 $.data.* 下…"
+          maxLength={500}
+          disabled={memoryBusy}
+        />
+        <button type="button" className="button-secondary" disabled={memoryBusy || !memoryDraft.trim()} onClick={() => void saveMemoryNote(memoryDraft)}>
+          <BookmarkPlus size={14} aria-hidden="true" />存入记忆
+        </button>
+      </div>
+      {memoryError && <p className="agent-notice form-error" role="alert">{memoryError}</p>}
+      {memories.length > 0 ? <ul className="agent-memory-list">
+        {memories.map((item) => <li key={item.id} className="agent-memory-item">
+          <div className="agent-memory-text">
+            <span>{item.text}</span>
+            {item.updatedAt && <small>{formatDate(item.updatedAt)}</small>}
+          </div>
+          <button type="button" className="icon-button small danger-icon" aria-label="删除记忆" title="删除记忆" disabled={memoryBusy} onClick={() => void removeMemory(item.id)}>
+            <Trash2 size={13} aria-hidden="true" />
+          </button>
+        </li>)}
+      </ul> : <p className="agent-memory-empty">当前项目还没有沉淀记忆，可在上方添加，或在报错分析结果下方点击「一键存入记忆」。</p>}
+    </section>}
     {historyOpen && <TaskHistory onOpen={id => { setTaskId(id); setHistoryOpen(false) }} />}
     {(turns.length > 0 || pending) && <div className="agent-thread" role="log" aria-label="对话消息" aria-relevant="additions text">
       {turns.map((turn) => <div className="agent-turn" key={turn.id}>
@@ -225,6 +319,20 @@ export function AgentWorkbench({ entry, fullPage, location, goal, onGoal, turns,
           <span className="agent-assistant-mark" aria-label="Agent"><Sparkles size={16} aria-hidden="true" /></span>
           <div className="agent-reply">
             <AgentAnswer answer={turn.answer} reportIds={turn.reportIds} />
+            {turn.memorySuggestion && <div className="agent-memory-suggest">
+              <div className="agent-memory-suggest-body">
+                <small>可沉淀为项目记忆：</small>
+                <span>{turn.memorySuggestion}</span>
+              </div>
+              <button
+                type="button"
+                className={savedSuggestions[turn.id] ? 'button-quiet saved' : 'button-secondary'}
+                disabled={memoryBusy || !!savedSuggestions[turn.id]}
+                onClick={() => void saveMemoryNote(turn.memorySuggestion!, turn.id)}
+              >
+                {savedSuggestions[turn.id] ? <><Check size={13} aria-hidden="true" />已存入记忆</> : <><BookmarkPlus size={13} aria-hidden="true" />一键存入记忆</>}
+              </button>
+            </div>}
             {!turn.taskId && turn.caseCreation && <CaseCreationResult creation={turn.caseCreation} />}
             {turn.execution && <ExecutionResult execution={turn.execution} onRetry={() => onRetryStatus(turn.id)} onManageEnvironments={runProps.onManageEnvironments} />}
             {turn.taskId && turn.taskId !== taskId && <button type="button" className="button-quiet" onClick={() => setTaskId(turn.taskId)}>查看任务</button>}
@@ -232,8 +340,8 @@ export function AgentWorkbench({ entry, fullPage, location, goal, onGoal, turns,
         </div>
       </div>)}
       {pending && <div className="agent-turn">
-        <UserMessage text={goal.trim() || '查看附件'} attachment={attachment?.name} />
-        <p className="agent-pending"><LoaderCircle size={16} className="spin" aria-hidden="true" />Agent 正在处理这条消息…</p>
+        <UserMessage text={pendingPrompt || goal.trim() || '查看附件'} attachment={pendingPrompt && pendingPrompt !== goal.trim() ? undefined : attachment?.name} />
+        <p className="agent-pending"><LoaderCircle size={16} className="spin" aria-hidden="true" />Agent 正在分析处理…</p>
       </div>}
       <div ref={threadEnd} />
     </div>}

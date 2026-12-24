@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, ArrowUpRight, FileCode2, Globe2, LoaderCircle, Play, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { Frame, Icon, Pills, Primary, SearchBox, Select, Stamp, Tag } from './reference/Layout'
 import {
@@ -18,8 +18,8 @@ import { MethodPill } from './WorkbenchUI'
 import { api } from './lib/api'
 import { canRunInEnvironment } from './lib/environment'
 import { formatDate } from './lib/formatDate'
-import { formatJson } from './lib/schemaForm'
-import type { CaseAssertion, CaseAssertionType, CaseDraft, CasePriority, Endpoint, TestCase, TestEnvironment } from './types'
+import { formatJson, schemaExample } from './lib/schemaForm'
+import type { CaseAssertion, CaseAssertionType, CaseDraft, CasePriority, Endpoint, Schema, TestCase, TestEnvironment } from './types'
 
 const casePriorityLabels: Record<CasePriority, string> = {
   important: '重要',
@@ -70,10 +70,18 @@ export function CasesPage({ endpoint, cases, drafts, environments, activeEnviron
   const [kind, setKind] = useState(highlighted || endpoint ? '全部类型' : '单接口用例')
   const [status, setStatus] = useState('全部')
   const [extra, setExtra] = useState(false)
+  const [copiedId, setCopiedId] = useState('')
+  const copyCaseId = async (id: string) => {
+    try {
+      await navigator.clipboard.writeText(id)
+      setCopiedId(id)
+      window.setTimeout(() => setCopiedId((cur) => (cur === id ? '' : cur)), 1500)
+    } catch { /* ignore clipboard errors */ }
+  }
   const type = (item: TestCase) => item.method === 'FLOW' || item.steps?.length ? '业务流程用例' : '单接口用例'
   const verify = (item: TestCase) => !item.enabled ? '已停用' : item.verified ? '已验证' : '待验证'
   const matches = cases.filter((item) => (!endpoint || isCaseLinkedToEndpoint(item, endpoint)) && (kind === '全部类型' || type(item) === kind) &&
-    [item.name, item.category, item.method, item.path].join(' ').toLowerCase().includes(query.trim().toLowerCase()) &&
+    [item.id, item.name, item.category, item.method, item.path].join(' ').toLowerCase().includes(query.trim().toLowerCase()) &&
     (category === '全部类型' || item.category === category) && (!priorityFilter || item.priority === priorityFilter))
   const filtered = matches.filter((item) => status === '全部' || status === verify(item))
   const selectedIds = filtered.filter((item) => checkedIds.includes(item.id)).map((item) => item.id)
@@ -104,7 +112,7 @@ export function CasesPage({ endpoint, cases, drafts, environments, activeEnviron
     {view === 'drafts' ? <section className="panel list-panel"><CaseDraftsView drafts={drafts} draftCounts={draftCounts} onRefresh={onRefresh} onOpenRun={onOpenRun} onGenerate={onGenerate} busy={busy} /></section> :
     <div className="card card--flex">
       <div className="toolbar">
-        <SearchBox value={query} set={setQuery} placeholder="搜索用例名称或说明..." label="搜索用例名称或说明" />
+        <SearchBox value={query} set={setQuery} placeholder="搜索用例名称、ID 或路径..." label="搜索用例名称、ID 或路径" />
         <div className="field"><span className="field__label">用例类型</span><Select label="用例类型" value={kind} set={setKind}><option>单接口用例</option><option>业务流程用例</option><option>全部类型</option></Select></div>
         <Pills value={status} set={setStatus} values={matches.map(verify)} />
         <span className="grow" />
@@ -123,7 +131,17 @@ export function CasesPage({ endpoint, cases, drafts, environments, activeEnviron
         <tbody>{filtered.map((item) => <tr key={item.id} ref={item.id === highlighted ? highlightedRow : undefined} tabIndex={item.id === highlighted ? -1 : undefined} className={item.id === highlighted ? 'is-selected' : ''}>
           <td><input type="checkbox" checked={selectedIds.includes(item.id)} onChange={() => toggleSelected(item.id)} aria-label={'选择' + item.name} />
             <button className="link-name check-name strong" title={item.name} onClick={() => onEdit(item)}>{item.name}</button>
-            <span className="sub">{item.method} {item.path} · {item.expectedStatus} · {item.environmentId ? environmentNames.get(item.environmentId) || '环境不可用' : '不限环境'}</span></td>
+            <span className="sub">
+              <button
+                type="button"
+                className="case-id-chip"
+                title={`点击复制用例 ID：${item.id}`}
+                onClick={(e) => { e.stopPropagation(); void copyCaseId(item.id) }}
+              >
+                {copiedId === item.id ? '已复制' : `ID ${item.id}`}
+              </button>
+              {' · '}{item.method} {item.path} · {item.expectedStatus} · {item.environmentId ? environmentNames.get(item.environmentId) || '环境不可用' : '不限环境'}
+            </span></td>
           <td>{type(item)}<span className="sub">{casePriorityLabels[item.priority || 'medium']} · {item.category}</span></td>
           <td><Tag value={verify(item)} /></td>
           <td><button className={'toggle-switch ' + (item.enabled ? 'on' : '')} onClick={() => void onToggle(item)} aria-label={item.enabled ? '停用用例' : '启用用例'}><span /></button><span className="toggle-label">{item.enabled ? '已启用' : '已停用'}</span></td>
@@ -228,11 +246,40 @@ export function CaseEditor({ item, endpoint, environments, activeEnvironment, ru
       const status = Number(expectedStatus)
       if (!name.trim() || !category.trim() || !method.trim() || !path.trim()) throw new Error('名称、用例类型、请求方法和路径不能为空')
       if (!Number.isInteger(status) || status < 100 || status > 599) throw new Error('预期状态码必须是 100 到 599 的整数')
+      const normalizedAssertions = method === 'FLOW' ? [] : assertions.map((rule, idx) => {
+        const label = `第 ${idx + 1} 条自定义断言`
+        const target = (rule.target || '').trim()
+        if (rule.type === 'jsonpath') {
+          if (!target) throw new Error(`${label}请填写响应路径，例如 $.data.city`)
+          return { ...rule, target }
+        }
+        if (rule.type === 'header') {
+          if (!target) throw new Error(`${label}请填写响应头名称，例如 Content-Type`)
+          return { ...rule, target }
+        }
+        if (rule.type === 'latency_ms') {
+          const ms = Number(rule.expected)
+          if (!Number.isFinite(ms) || ms <= 0) throw new Error(`${label}请填写大于 0 的响应耗时阈值（毫秒）`)
+          return { ...rule, target: 'durationMs', expected: ms }
+        }
+        if (rule.type === 'schema') {
+          let schemaObj = rule.expected
+          if (typeof schemaObj === 'string') {
+            if (!schemaObj.trim()) throw new Error(`${label}请填写 JSON Schema 对象`)
+            try { schemaObj = JSON.parse(schemaObj) } catch { throw new Error(`${label}的 JSON Schema 格式无效`) }
+          }
+          if (!schemaObj || typeof schemaObj !== 'object' || Array.isArray(schemaObj)) {
+            throw new Error(`${label}的 JSON Schema 必须为 JSON 对象`)
+          }
+          return { ...rule, target: target || '$', expected: schemaObj }
+        }
+        return rule
+      })
       const body: Record<string, unknown> = {
         name: name.trim(), category: category.trim(), priority, environmentId: environmentId || null, method: method.trim().toUpperCase(), path: path.trim(),
         expectedStatus: status, ...readRequest(request), authOverride: authOverride || null, enabled,
         steps: null,
-        assertions,
+        assertions: normalizedAssertions,
       }
       if (method === 'FLOW') {
         let parsedSteps: unknown
@@ -248,7 +295,7 @@ export function CaseEditor({ item, endpoint, environments, activeEnvironment, ru
   }
 
   return <div className="case-workbench">
-    <WorkbenchHeader title={name.trim() || '编辑测试用例'} subtitle="测试用例 · 请求与校验" status={saveStatus} backLabel="返回测试用例列表" onBack={onClose}>
+    <WorkbenchHeader title={name.trim() || '编辑测试用例'} subtitle="测试用例 · 请求与校验" caseId={item.id} status={saveStatus} backLabel="返回测试用例列表" onBack={onClose}>
       <button className="button-quiet" type="button" disabled={dirty || busy || runBusy || !enabled || !!(environmentId && environmentId !== activeEnvironment?.id)}
         title={dirty ? '保存修改后即可执行' : undefined} onClick={onRun}>执行用例</button>
       <button className="button-primary" type="button" disabled={busy} onClick={() => void submit()}>{busy && <LoaderCircle size={14} className="spin" />}保存修改</button>
@@ -279,12 +326,182 @@ export function CaseEditor({ item, endpoint, environments, activeEnvironment, ru
             <EditorPriority value={priority} onChange={setPriority} />
           </div>
           {needsLogin && <p className="workbench-hint"><b>前置条件：已登录。</b> 执行时使用当前环境的令牌，缺少令牌时自动登录。</p>}
-          {method !== 'FLOW' && <CaseAssertionsEditor assertions={assertions} onChange={setAssertions} />}
+          {method !== 'FLOW' && (
+            <CaseSpecComplianceBar
+              name={name}
+              category={category}
+              expectedStatus={expectedStatus}
+              assertions={assertions}
+              endpoint={endpoint}
+              onFixName={setName}
+              onFixAssertions={setAssertions}
+            />
+          )}
+          {method !== 'FLOW' && (
+            <CaseAssertionsEditor
+              assertions={assertions}
+              onChange={setAssertions}
+              endpoint={endpoint}
+              expectedStatus={expectedStatus}
+              requestBodyText={request.body}
+            />
+          )}
         </>}
         variables={<VariableReferences names={variables} />} definition={<EditorEndpointDefinition endpoint={endpoint} />} />
     </div>
     <WorkbenchSaveBar label="保存修改" status={saveStatus} error={error} saving={busy} onSave={() => void submit()} />
   </div>
+}
+
+type ProjectSpecRulesData = {
+  rules: Array<[string, string, string]>
+  sections: Array<{ title: string; fields: Array<[string, string]> }>
+}
+
+function CaseSpecComplianceBar({
+  name,
+  category,
+  expectedStatus,
+  assertions,
+  endpoint,
+  onFixName,
+  onFixAssertions,
+}: {
+  name: string
+  category: string
+  expectedStatus: string
+  assertions: CaseAssertion[]
+  endpoint?: Endpoint
+  onFixName: (nextName: string) => void
+  onFixAssertions: (next: CaseAssertion[]) => void
+}) {
+  const [spec, setSpec] = useState<ProjectSpecRulesData | null>(null)
+  useEffect(() => {
+    let active = true
+    void api<ProjectSpecRulesData>('/spec-rules')
+      .then((data) => { if (active && Array.isArray(data.rules)) setSpec(data) })
+      .catch(() => undefined)
+    return () => { active = false }
+  }, [])
+
+  const responsePaths = useMemo(
+    () => extractResponseJsonPointers(endpoint, expectedStatus).map((p) => '$' + p.pointer.replace(/\/(\d+)(?=\/|$)/g, '[$1]').replace(/\//g, '.')),
+    [endpoint, expectedStatus],
+  )
+  const responsePathSet = useMemo(() => new Set(responsePaths), [responsePaths])
+
+  if (!spec) return null
+
+  const requiredRules = spec.rules.filter((r) => r[2] === '必选')
+  const requiredText = requiredRules.map((r) => `${r[0]} ${r[1]}`).join('\n')
+  const namingFormat = spec.sections
+    .flatMap((s) => s.fields || [])
+    .find(([label]) => label.includes('命名格式'))?.[1] || ''
+  const latencyRuleText = spec.rules.find((r) => r[0].includes('响应时间') || r[1].includes('ms'))?.[1] || ''
+  const latencyMatch = latencyRuleText.match(/(\d+)\s*ms/i)
+  const latencyLimit = latencyMatch ? Number(latencyMatch[1]) : 800
+
+  type Issue = { level: 'error' | 'warn'; text: string; actionLabel?: string; onFix?: () => void }
+  const issues: Issue[] = []
+
+  // 1. Check root path $.field vs $.data.field
+  if ((requiredText.includes('$.data.') || requiredText.includes('响应包裹')) && responsePathSet.size > 0) {
+    const wrongTargets = assertions
+      .map((a, idx) => ({ a, idx }))
+      .filter(({ a }) => {
+        if (a.type !== 'jsonpath') return false
+        const t = (a.target || '').trim()
+        return t.startsWith('$.') && !t.startsWith('$.data.') && !responsePathSet.has(t) && responsePathSet.has('$.data.' + t.slice(2))
+      })
+    if (wrongTargets.length > 0) {
+      issues.push({
+        level: 'error',
+        text: `检测到 ${wrongTargets.length} 条断言误写为根路径（${wrongTargets.map((x) => x.a.target).join('、')}），接口响应字段位于 $.data.* 下`,
+        actionLabel: '一键改为 $.data.*',
+        onFix: () => {
+          onFixAssertions(assertions.map((a) => {
+            if (a.type !== 'jsonpath') return a
+            const t = (a.target || '').trim()
+            if (t.startsWith('$.') && !t.startsWith('$.data.') && !responsePathSet.has(t) && responsePathSet.has('$.data.' + t.slice(2))) {
+              return { ...a, target: '$.data.' + t.slice(2) }
+            }
+            return a
+          }))
+        },
+      })
+    }
+  }
+
+  // 2. Check $.code assertion when required by spec rules
+  const hasCodeAssertion = assertions.some((a) => a.type === 'jsonpath' && ['$.code', '$.errCode', '$.errorCode'].includes((a.target || '').trim()))
+  const statusNum = Number(expectedStatus)
+  const shouldSuggestCode = (requiredText.includes('业务码') || requiredText.includes('$.code')) && !hasCodeAssertion && (responsePathSet.has('$.code') || !endpoint)
+  if (shouldSuggestCode) {
+    const inferredCode = category === '正向场景' || (statusNum >= 200 && statusNum < 300) ? 0 : statusNum === 401 ? 20003 : statusNum === 400 ? 10001 : null
+    issues.push({
+      level: 'warn',
+      text: inferredCode !== null
+        ? `测试规范要求必选「业务码断言」，建议补充 $.code == ${inferredCode}`
+        : '测试规范要求必选「业务码断言」，请按接口文档错误码补充 $.code 断言',
+      actionLabel: inferredCode !== null ? `一键添加 $.code == ${inferredCode}` : '添加 $.code 断言',
+      onFix: () => {
+        onFixAssertions([
+          { type: 'jsonpath', target: '$.code', operator: 'eq', expected: inferredCode ?? '' },
+          ...assertions,
+        ])
+      },
+    })
+  }
+
+  // 3. Check naming format ([模块] ...)
+  if (namingFormat.trim().startsWith('[') && name.trim() && !/^\[.+?\]/.test(name.trim())) {
+    const tag = endpoint?.tags?.[0] || '接口'
+    issues.push({
+      level: 'warn',
+      text: `命名未按规范带服务/模块前缀（规范：${namingFormat}）`,
+      actionLabel: `补齐 [${tag}] 前缀`,
+      onFix: () => onFixName(`[${tag}] ${name.trim()}`),
+    })
+  }
+
+  // 4. Optional latency suggestion
+  const hasLatency = assertions.some((a) => a.type === 'latency_ms')
+
+  return (
+    <div className={'spec-compliance-box' + (issues.some((i) => i.level === 'error') ? ' has-error' : issues.length ? ' has-warn' : ' is-ok')}>
+      <div className="spec-compliance-head">
+        <strong>
+          {issues.length === 0
+            ? `✓ 符合当前项目测试规范（已联动 ${requiredRules.length} 条必选规则）`
+            : `测试规范实时校验（发现 ${issues.length} 项待规范）`}
+        </strong>
+        <div className="spec-compliance-tools">
+          {!hasLatency && latencyRuleText && (
+            <button
+              type="button"
+              className="button-quiet"
+              onClick={() => onFixAssertions([...assertions, { type: 'latency_ms', target: 'durationMs', operator: 'lte', expected: latencyLimit }])}
+            >
+              + 耗时 ≤ {latencyLimit}ms
+            </button>
+          )}
+          <a className="btn--link small" href="#/spec">查看规范</a>
+        </div>
+      </div>
+      {issues.length > 0 && (
+        <ul className="spec-compliance-list">
+          {issues.map((issue, idx) => (
+            <li key={idx} className={'is-' + issue.level}>
+              <span>{issue.text}</span>
+              {issue.actionLabel && issue.onFix && (
+                <button type="button" className="flow-var-chip" onClick={issue.onFix}>{issue.actionLabel}</button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
 }
 
 const ASSERTION_OPERATORS: Record<CaseAssertionType, Array<[string, string]>> = {
@@ -316,8 +533,13 @@ const ASSERTION_OPERATORS: Record<CaseAssertionType, Array<[string, string]>> = 
 }
 
 function parseAssertionExpected(type: CaseAssertionType, raw: string): unknown {
-  if (type === 'latency_ms') return Number(raw) || 0
+  if (type === 'latency_ms') {
+    if (!raw.trim()) return ''
+    const num = Number(raw)
+    return Number.isNaN(num) ? raw : num
+  }
   if (type === 'schema') {
+    if (!raw.trim()) return ''
     try { return JSON.parse(raw) } catch { return raw }
   }
   const trimmed = raw.trim()
@@ -328,91 +550,327 @@ function parseAssertionExpected(type: CaseAssertionType, raw: string): unknown {
   return raw
 }
 
-function CaseAssertionsEditor({ assertions, onChange }: { assertions: CaseAssertion[]; onChange: (next: CaseAssertion[]) => void }) {
-  const addAssertion = () => {
-    onChange([...assertions, { type: 'jsonpath', target: '$.code', operator: 'eq', expected: 0, description: '' }])
+function resolveResponseJsonContent(endpoint?: Endpoint, expectedStatus?: string) {
+  if (!endpoint?.responses) return undefined
+  const response =
+    (expectedStatus && endpoint.responses[expectedStatus]) ||
+    endpoint.responses['200'] ||
+    endpoint.responses['201'] ||
+    Object.entries(endpoint.responses).find(([code]) => /^2\d\d$/.test(code))?.[1]
+  const content = response?.content
+  return content?.['application/json'] || (content ? Object.values(content)[0] : undefined)
+}
+
+function extractResponseExample(endpoint?: Endpoint, expectedStatus?: string): string | null {
+  const jsonContent = resolveResponseJsonContent(endpoint, expectedStatus)
+  if (!jsonContent) return null
+  if (jsonContent.example !== undefined) return formatJson(jsonContent.example)
+  if (jsonContent.examples) {
+    const first = Object.values(jsonContent.examples).find((item) => item?.value !== undefined)
+    if (first?.value !== undefined) return formatJson(first.value)
+  }
+  if (jsonContent.schema) {
+    const sample = schemaExample(jsonContent.schema)
+    if (sample !== undefined) return formatJson(sample)
+  }
+  return null
+}
+
+function extractResponseJsonPaths(endpoint?: Endpoint, expectedStatus?: string): Array<{ path: string; description?: string; type?: string }> {
+  const jsonContent = resolveResponseJsonContent(endpoint, expectedStatus)
+  const rootSchema = jsonContent?.schema
+  if (!rootSchema) return []
+
+  const results: Array<{ path: string; description?: string; type?: string }> = []
+  const seen = new Set<string>()
+  const visit = (schema: Schema | undefined, prefix: string, depth: number) => {
+    if (!schema || depth > 4 || results.length >= 24) return
+    const branches = [...(schema.allOf || []), ...(schema.anyOf || []), ...(schema.oneOf || [])]
+    for (const branch of branches) {
+      if (branch && branch.type !== 'null') visit(branch, prefix, depth)
+    }
+    if (schema.properties) {
+      for (const [key, prop] of Object.entries(schema.properties)) {
+        if (!prop || results.length >= 24) continue
+        const path = `${prefix}.${key}`
+        const hasNested = !!(
+          prop.properties ||
+          prop.items?.properties ||
+          prop.anyOf?.some((b) => b?.properties || b?.items?.properties) ||
+          prop.oneOf?.some((b) => b?.properties || b?.items?.properties) ||
+          prop.allOf?.some((b) => b?.properties || b?.items?.properties)
+        )
+        if (hasNested) {
+          visit(prop, path, depth + 1)
+        } else if (!seen.has(path)) {
+          seen.add(path)
+          results.push({ path, description: prop.description || prop.title, type: prop.type })
+        }
+      }
+    } else if (schema.items && prefix !== '$') {
+      visit(schema.items, `${prefix}[0]`, depth + 1)
+    }
+  }
+  visit(rootSchema, '$', 0)
+  return results
+}
+
+export function extractResponseJsonPointers(endpoint?: Endpoint, expectedStatus?: string): Array<{ varName: string; pointer: string; field: string }> {
+  const jsonContent = resolveResponseJsonContent(endpoint, expectedStatus)
+  const paths: Array<{ varName: string; pointer: string; field: string }> = []
+  const seen = new Set<string>()
+  const push = (tokens: string[], field: string) => {
+    const pointer = '/' + tokens.map((t) => t.replace(/~/g, '~0').replace(/\//g, '~1')).join('/')
+    if (seen.has(pointer) || paths.length >= 24) return
+    seen.add(pointer)
+    const cleanVar = field.replace(/[^A-Za-z0-9_]/g, '') || 'value'
+    paths.push({ varName: cleanVar, pointer, field })
+  }
+  const walkSchema = (schema: Schema | undefined, tokens: string[], depth: number) => {
+    if (!schema || depth > 4 || paths.length >= 24) return
+    const variant = (schema.anyOf || schema.oneOf)?.find((item) => item && item.type !== 'null')
+    const cur = variant ? { ...schema, ...variant } : schema
+    if (cur.properties) {
+      for (const [key, prop] of Object.entries(cur.properties)) {
+        const nextTokens = [...tokens, key]
+        const propVar = (prop?.anyOf || prop?.oneOf)?.find((item) => item && item.type !== 'null')
+        const resolved = propVar ? { ...prop, ...propVar } : prop
+        if (resolved?.properties) {
+          walkSchema(resolved, nextTokens, depth + 1)
+        } else if (resolved?.type === 'array' && resolved.items) {
+          walkSchema(resolved.items, [...nextTokens, '0'], depth + 1)
+        } else {
+          push(nextTokens, key)
+        }
+      }
+    } else if (cur.type === 'array' && cur.items) {
+      walkSchema(cur.items, [...tokens, '0'], depth + 1)
+    }
+  }
+  if (jsonContent?.schema) walkSchema(jsonContent.schema, [], 0)
+  return paths
+}
+
+export function CaseAssertionsEditor({
+  assertions,
+  onChange,
+  endpoint,
+  expectedStatus,
+  requestBodyText,
+}: {
+  assertions: CaseAssertion[]
+  onChange: (next: CaseAssertion[]) => void
+  endpoint?: Endpoint
+  expectedStatus?: string
+  requestBodyText?: string
+}) {
+  const listRef = useRef<HTMLDivElement>(null)
+  const [showResponseSample, setShowResponseSample] = useState(false)
+  const responsePaths = extractResponseJsonPaths(endpoint, expectedStatus)
+  const responseSample = extractResponseExample(endpoint, expectedStatus)
+  const responsePathSet = new Set(responsePaths.map((p) => p.path))
+  const sampleJsonPath = responsePaths.find((p) => p.path.startsWith('$.data.'))?.path || responsePaths[0]?.path || '$.data.id'
+  let parsedBody: Record<string, unknown> | null = null
+  if (requestBodyText?.trim()) {
+    try {
+      const candidate = JSON.parse(requestBodyText)
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        parsedBody = candidate as Record<string, unknown>
+      }
+    } catch {
+      parsedBody = null
+    }
+  }
+
+  const addAssertion = (preset?: Partial<CaseAssertion>) => {
+    const emptyIdx = preset
+      ? assertions.findIndex((item) => item.type === (preset.type || 'jsonpath') && !String(item.target || '').trim())
+      : -1
+    if (preset && emptyIdx >= 0) {
+      onChange(assertions.map((item, i) => (i === emptyIdx ? { ...item, ...preset } : item)))
+      return
+    }
+    onChange([...assertions, { type: 'jsonpath', target: '', operator: 'eq', expected: '', description: '', ...preset }])
+    window.requestAnimationFrame(() => {
+      const lastRow = listRef.current?.lastElementChild as HTMLElement | null
+      lastRow?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      lastRow?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true })
+    })
   }
   const updateAt = (index: number, patch: Partial<CaseAssertion>) => {
     onChange(assertions.map((item, i) => (i === index ? { ...item, ...patch } : item)))
   }
   const switchType = (index: number, nextType: CaseAssertionType) => {
     if (nextType === 'latency_ms') {
-      updateAt(index, { type: nextType, target: 'durationMs', operator: 'lte', expected: 1500 })
+      updateAt(index, { type: nextType, target: 'durationMs', operator: 'lte', expected: '' })
     } else if (nextType === 'header') {
-      updateAt(index, { type: nextType, target: 'Content-Type', operator: 'contains', expected: 'application/json' })
+      updateAt(index, { type: nextType, target: '', operator: 'contains', expected: '' })
     } else if (nextType === 'schema') {
-      updateAt(index, { type: nextType, target: '$', operator: 'matches', expected: { type: 'object', required: [] } })
+      updateAt(index, { type: nextType, target: '', operator: 'matches', expected: '' })
     } else {
-      updateAt(index, { type: nextType, target: '$.data', operator: 'exists', expected: '' })
+      updateAt(index, { type: nextType, target: '', operator: 'eq', expected: '' })
     }
   }
   return (
     <div className="assertion-editor">
       <div className="assertion-editor__head">
-        <span className="assertion-editor__title">自定义断言规则（{assertions.length} 条）</span>
-        <button type="button" className="btn btn--sm" onClick={addAssertion}><Plus size={13} />添加断言</button>
+        <span className="assertion-editor__title">自定义断言规则（{assertions.length} 条 · 针对接口响应体）</span>
+        <div className="row" style={{ gap: 6 }}>
+          {responseSample && (
+            <button
+              type="button"
+              className="btn btn--sm"
+              aria-expanded={showResponseSample}
+              onClick={() => setShowResponseSample((v) => !v)}
+            >
+              {showResponseSample ? '收起响应结构' : '查看响应结构'}
+            </button>
+          )}
+          <button type="button" className="btn btn--sm" onClick={() => addAssertion()}><Plus size={13} />添加断言</button>
+        </div>
       </div>
+      {showResponseSample && responseSample && (
+        <div className="assertion-response-sample">
+          <div className="assertion-response-sample__label">接口预期响应结构参考（JSONPath 需按此层级编写，而非上方请求体 Body）：</div>
+          <pre>{responseSample}</pre>
+        </div>
+      )}
+      {responsePaths.length > 0 && (
+        <div className="assertion-path-chips" aria-label="可断言的响应字段路径">
+          <span className="assertion-path-chips__label">响应路径参考（点击填入断言）：</span>
+          {responsePaths.map(({ path, description }) => {
+            const leaf = path.split('.').pop() || ''
+            const bodyVal = parsedBody && Object.hasOwn(parsedBody, leaf) ? parsedBody[leaf] : undefined
+            return (
+              <button
+                key={path}
+                type="button"
+                className="assertion-path-chip"
+                title={description ? `${path} · ${description}` : path}
+                onClick={() => addAssertion({
+                  type: 'jsonpath',
+                  target: path,
+                  operator: bodyVal !== undefined ? 'eq' : 'exists',
+                  expected: bodyVal !== undefined ? bodyVal : '',
+                })}
+              >
+                <code>{path}</code>
+              </button>
+            )
+          })}
+        </div>
+      )}
       {assertions.length ? (
-        <div className="assertion-list">
+        <div className="assertion-list" ref={listRef}>
           {assertions.map((rule, index) => {
             const ops = ASSERTION_OPERATORS[rule.type] || ASSERTION_OPERATORS.jsonpath
             const needsExpected = !['exists', 'not_exists'].includes(rule.operator)
             const expectedText = typeof rule.expected === 'object' && rule.expected !== null
               ? JSON.stringify(rule.expected)
               : rule.expected == null ? '' : String(rule.expected)
+            const target = (rule.target || '').trim()
+            const targetPlaceholder =
+              rule.type === 'header' ? '例如：Content-Type'
+              : rule.type === 'schema' ? '例如：$ 或 $.data（留空默认 $）'
+              : `例如：${sampleJsonPath}`
+            const expectedPlaceholder =
+              rule.type === 'latency_ms' ? '例如：1500（毫秒）'
+              : rule.type === 'header' ? '例如：application/json'
+              : rule.type === 'schema' ? '例如：{"type":"object","required":["id"]}'
+              : '例如：预期值'
+            const suggestedPath =
+              rule.type === 'jsonpath' &&
+              responsePaths.length > 0 &&
+              target.startsWith('$.') &&
+              !target.includes('.', 2) &&
+              !responsePathSet.has(target) &&
+              responsePathSet.has(`$.data.${target.slice(2)}`)
+                ? `$.data.${target.slice(2)}`
+                : null
+            const leafKey = rule.type === 'jsonpath' && target.startsWith('$.') ? target.split('.').pop() || '' : ''
+            const bodyMismatch =
+              rule.type === 'jsonpath' &&
+              rule.operator === 'eq' &&
+              expectedText !== '' &&
+              parsedBody &&
+              leafKey &&
+              Object.hasOwn(parsedBody, leafKey) &&
+              parsedBody[leafKey] !== null &&
+              typeof parsedBody[leafKey] !== 'object' &&
+              String(parsedBody[leafKey]) !== String(rule.expected ?? '')
+                ? { key: leafKey, value: parsedBody[leafKey] }
+                : null
             return (
-              <div key={index} className="assertion-row">
-                <select
-                  aria-label="断言类型"
-                  className="assertion-row__type"
-                  value={rule.type}
-                  onChange={(e) => switchType(index, e.target.value as CaseAssertionType)}
-                >
-                  <option value="jsonpath">JSONPath</option>
-                  <option value="header">响应头</option>
-                  <option value="latency_ms">响应耗时</option>
-                  <option value="schema">JSON Schema</option>
-                </select>
-                {rule.type !== 'latency_ms' && (
-                  <input
-                    aria-label="断言目标"
-                    className="assertion-row__target"
-                    value={rule.target}
-                    placeholder={rule.type === 'header' ? 'Content-Type' : '$.data.id'}
-                    onChange={(e) => updateAt(index, { target: e.target.value })}
-                  />
+              <div key={index} className="assertion-row-wrap">
+                <div className="assertion-row">
+                  <select
+                    aria-label="断言类型"
+                    className="assertion-row__type"
+                    value={rule.type}
+                    onChange={(e) => switchType(index, e.target.value as CaseAssertionType)}
+                  >
+                    <option value="jsonpath">JSONPath</option>
+                    <option value="header">响应头</option>
+                    <option value="latency_ms">响应耗时</option>
+                    <option value="schema">JSON Schema</option>
+                  </select>
+                  {rule.type !== 'latency_ms' && (
+                    <input
+                      aria-label="断言目标"
+                      className="assertion-row__target"
+                      value={rule.target}
+                      placeholder={targetPlaceholder}
+                      onChange={(e) => updateAt(index, { target: e.target.value })}
+                    />
+                  )}
+                  <select
+                    aria-label="断言运算符"
+                    className="assertion-row__op"
+                    value={rule.operator}
+                    onChange={(e) => updateAt(index, { operator: e.target.value })}
+                  >
+                    {ops.map(([val, label]) => <option key={val} value={val}>{label}</option>)}
+                  </select>
+                  {needsExpected && (
+                    <input
+                      aria-label="预期值"
+                      className="assertion-row__expected"
+                      value={expectedText}
+                      placeholder={expectedPlaceholder}
+                      onChange={(e) => updateAt(index, { expected: parseAssertionExpected(rule.type, e.target.value) })}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className="icon-button small danger-icon"
+                    aria-label="删除断言"
+                    onClick={() => onChange(assertions.filter((_, i) => i !== index))}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+                {suggestedPath && (
+                  <div className="assertion-row-hint is-warn">
+                    <span>接口响应中不存在 <code>{target}</code>，对应字段路径为 <code>{suggestedPath}</code></span>
+                    <button type="button" className="btn--link small" onClick={() => updateAt(index, { target: suggestedPath })}>
+                      一键改为 {suggestedPath}
+                    </button>
+                  </div>
                 )}
-                <select
-                  aria-label="断言运算符"
-                  className="assertion-row__op"
-                  value={rule.operator}
-                  onChange={(e) => updateAt(index, { operator: e.target.value })}
-                >
-                  {ops.map(([val, label]) => <option key={val} value={val}>{label}</option>)}
-                </select>
-                {needsExpected && (
-                  <input
-                    aria-label="预期值"
-                    className="assertion-row__expected"
-                    value={expectedText}
-                    placeholder={rule.type === 'latency_ms' ? '1500' : rule.type === 'schema' ? '{"type":"object","required":["id"]}' : '预期值'}
-                    onChange={(e) => updateAt(index, { expected: parseAssertionExpected(rule.type, e.target.value) })}
-                  />
+                {bodyMismatch && (
+                  <div className="assertion-row-hint">
+                    <span>提示：当前请求体 Body 中 <code>{bodyMismatch.key}</code> 为 <code>{String(bodyMismatch.value)}</code>，与断言预期值 <code>{expectedText}</code> 不一致</span>
+                    <button type="button" className="btn--link small" onClick={() => updateAt(index, { expected: bodyMismatch.value })}>
+                      同步为 {String(bodyMismatch.value)}
+                    </button>
+                  </div>
                 )}
-                <button
-                  type="button"
-                  className="icon-button small danger-icon"
-                  aria-label="删除断言"
-                  onClick={() => onChange(assertions.filter((_, i) => i !== index))}
-                >
-                  <Trash2 size={14} />
-                </button>
               </div>
             )
           })}
         </div>
       ) : (
-        <p className="assertion-editor__hint">默认校验 HTTP 状态码与接口文档声明的业务码；可按需添加字段、响应头、耗时或 Schema 断言。</p>
+        <p className="assertion-editor__hint">默认校验 HTTP 状态码与接口文档声明的业务码；自定义断言针对接口响应内容（通常字段在 <code>$.data.*</code> 下），可直接点击上方响应路径添加。</p>
       )}
     </div>
   )

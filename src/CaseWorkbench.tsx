@@ -1,14 +1,34 @@
 import { useId, useState, type ReactNode } from 'react'
-import { ArrowLeft, LoaderCircle, Save } from 'lucide-react'
+import { ArrowLeft, Check, Copy, LoaderCircle, Save } from 'lucide-react'
 import type { CasePriority, Endpoint, TestEnvironment } from './types'
 
-export function WorkbenchHeader({ title, subtitle, status, backLabel, onBack, children }: {
-  title: string; subtitle: string; status?: string; backLabel: string; onBack: () => void; children?: ReactNode
+export function WorkbenchHeader({ title, subtitle, status, caseId, backLabel, onBack, children }: {
+  title: string; subtitle: string; status?: string; caseId?: string; backLabel: string; onBack: () => void; children?: ReactNode
 }) {
+  const [copied, setCopied] = useState(false)
+  const copyId = async () => {
+    if (!caseId) return
+    try {
+      await navigator.clipboard.writeText(caseId)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
+    } catch { /* ignore clipboard errors */ }
+  }
   return <header className="workbench-header">
     <div>
       <button className="button-secondary workbench-back" type="button" onClick={onBack}><ArrowLeft size={15} aria-hidden="true" />{backLabel}</button>
-      <h1>{title}</h1><p>{subtitle}</p>{status && <small>{status}</small>}
+      <h1>{title}</h1>
+      <div className="workbench-subtitle-row">
+        <p>{subtitle}</p>
+        {caseId && (
+          <button type="button" className="workbench-case-id" onClick={() => void copyId()} title="点击复制用例 ID">
+            <span>用例 ID</span>
+            <code className="mono">{caseId}</code>
+            {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+          </button>
+        )}
+      </div>
+      {status && <small>{status}</small>}
     </div>
     {children && <div className="workbench-actions">{children}</div>}
   </header>
