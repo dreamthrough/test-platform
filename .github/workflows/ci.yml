@@ -37,4 +37,4 @@ jobs:
           python -m alembic upgrade head
           rm -f ci_migration_check.sqlite3
       - name: Run pytest suite
-        run: pytest -q
+        run: python -m pytest -q
