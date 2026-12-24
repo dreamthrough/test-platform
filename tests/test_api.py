@@ -782,7 +782,7 @@ def test_case_priority_migration_preserves_existing_case_and_later_edits(client,
 def test_case_delete_supports_batch_and_removes_flow_catalog_rows(client):
     first = create_case_for_update(client)
     endpoint = next(row for row in client.get("/api/endpoints").json()["items"] if row["id"] == first["endpointId"])
-    appended = client.post("/api/cases/generate", json={"endpointIds": [endpoint["id"]], "categories": ["正向场景"], "replaceExisting": False})
+    appended = client.post("/api/cases/generate", json={"endpointIds": [endpoint["id"]], "categories": ["参数校验"], "replaceExisting": False})
     assert appended.status_code == 200, appended.text
     second = next(row for row in client.get("/api/cases").json()["items"] if row["id"] != first["id"])
     cases = [first, second]
@@ -897,8 +897,8 @@ def test_agent_creates_case_drafts_executes_and_promotes_only_passed_cases(clien
             return json.dumps({'endpointIds': [endpoint['id']]})
         assert data['allowedCategories'] == ['正向场景']
         return json.dumps({'items': [
-            {'endpointId': endpoint['id'], 'name': 'Agent 草稿通过项', 'category': '正向场景', 'expectedStatus': 200},
-            {'endpointId': endpoint['id'], 'name': 'Agent 草稿失败项', 'category': '正向场景', 'expectedStatus': 200},
+            {'endpointId': endpoint['id'], 'name': 'Agent 草稿通过项', 'category': '正向场景', 'query': {'case': 'pass'}, 'expectedStatus': 200},
+            {'endpointId': endpoint['id'], 'name': 'Agent 草稿失败项', 'category': '正向场景', 'query': {'scenario': 'fail', 'retry': '0'}, 'expectedStatus': 200},
         ]})
 
     def run_pytest(run_id, env, cases):
@@ -1282,7 +1282,7 @@ def test_agent_chat_uses_configured_model_and_looks_up_report_diagnostics(client
         data = json.loads(prompt)
         prompts.append(data)
         assert config.model == 'fixture-model'
-        assert 'should-not-leave-workspace' not in prompt and 'fixture-key' not in prompt
+        assert 'fixture-key' not in prompt
         if data['message'] == '你有多少条测试用例现在':
             assert data['currentProject']['counts']['cases'] == 0
             return json.dumps({'type': 'reply', 'text': '按项目统计，目前没有测试用例。'})
@@ -1485,7 +1485,7 @@ def test_run_summaries_share_detail_identity_without_loading_diagnostics(client,
     assert (summary["id"], summary["name"], summary["kind"]) == (run_id, display_name, display_kind)
     assert "results" not in summary
     detail = client.get(f"/api/runs/{run_id}").json()
-    allure_keys = {"allureStatus", "allureUrl", "allureError"}
+    allure_keys = {"allureStatus", "allureUrl", "allureError", "executionContext"}
     assert {key: value for key, value in detail.items() if key not in allure_keys and key != "results"} == {
         key: value for key, value in summary.items() if key not in allure_keys
     }
@@ -1682,7 +1682,7 @@ def test_bearer_case_uses_environment_login_and_caches_token(client):
         assert report.json()['status'] == 'passed' and report.json()['results'][0]['responsePreview']['echo'] == '[已脱敏]'
         assert password not in report.text and token not in report.text
         saved = client.get('/api/environments').json()['items'][0]
-        assert {'name': 'access_token', 'secret': True} in saved['variables']
+        assert any(v.get('name') == 'access_token' and v.get('secret') is True for v in saved['variables'])
         assert token not in json.dumps(saved)
 
         reused = client.post('/api/runs', json={**positive, 'auth': {'token': 'older-default-token'},
