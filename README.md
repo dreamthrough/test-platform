@@ -51,9 +51,19 @@ npm install
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 
-# 3. 构建前端并一键启动服务（默认 127.0.0.1:8000）
+# 3. 构建前端并一键启动服务（macOS / Linux，默认 127.0.0.1:8000）
 npm start
 ```
+
+Windows（PowerShell）启动方式：
+
+```powershell
+npm run build
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+> 注：macOS / Linux / Windows 三端均支持核心功能；本地 Vision 图片文字识别（OCR）仅限 macOS，其他系统会自动降级提示改用视觉模型。推荐生产或 Windows 团队部署优先使用下方 Docker Compose。
 
 打开浏览器访问 `http://127.0.0.1:8000/`。
 

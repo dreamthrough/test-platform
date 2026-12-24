@@ -41,11 +41,15 @@ def allure_command() -> str | None:
     configured = os.environ.get("ALLURE_COMMAND")
     candidates = [configured] if configured else []
     candidates.extend([
+        str(ROOT / "node_modules" / ".bin" / "allure.cmd"),
         str(ROOT / "node_modules" / ".bin" / "allure"),
         shutil.which("allure"),
+        shutil.which("allure.cmd"),
     ])
     for candidate in candidates:
-        if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
+        if not candidate or not Path(candidate).is_file():
+            continue
+        if candidate.lower().endswith((".cmd", ".bat", ".exe")) or os.access(candidate, os.X_OK):
             return candidate
     return None
 
