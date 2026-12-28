@@ -486,4 +486,95 @@ def _candidate_score(args: CandidateScoreArgs, ctx: ToolContext) -> dict[str, An
     return score_candidate_case(args.candidate, endpoint=ep, threshold=args.threshold)
 
 
+class ProjectDocSearchArgs(BaseModel):
+    query: str = Field(min_length=1, description="检索关键词或自然语言问题（如“优惠券删除权限”、“订单取消状态机”）")
+    docType: str | None = Field(default=None, description="可选文档类型过滤：prd | business_rule | architecture | api_note | other")
+    limit: int = Field(default=6, ge=1, le=20, description="返回最相关分块数量")
+
+
+@register_tool(
+    name="project_doc_search",
+    description="对项目知识库（PRD/业务规则/架构文档）进行分块检索，精准召回相关段落而非整篇塞入上下文。",
+    domain="governance",
+    risk="read",
+    args_model=ProjectDocSearchArgs,
+    tags=["doc", "knowledge", "rag", "read"],
+)
+def _project_doc_search(args: ProjectDocSearchArgs, ctx: ToolContext) -> dict[str, Any]:
+    from ..services.knowledge import search_doc_chunks
+
+    with rt.db() as conn:
+        items = search_doc_chunks(conn, ctx.project_id, args.query, limit=args.limit, doc_type=args.docType)
+    return {"query": args.query, "count": len(items), "items": items}
+
+
+class DefectListArgs(BaseModel):
+    status: str | None = Field(default=None, description="可选状态过滤：open | confirmed | in_progress | resolved | closed | wontfix")
+    runId: str | None = Field(default=None, description="可选来源执行报告 ID")
+
+
+@register_tool(
+    name="defect_list",
+    description="查询当前项目的接口缺陷列表及按状态汇总统计。",
+    domain="governance",
+    risk="read",
+    args_model=DefectListArgs,
+    tags=["defect", "bug", "read"],
+)
+def _defect_list(args: DefectListArgs, ctx: ToolContext) -> dict[str, Any]:
+    from ..routers.defects import _defect_wire
+
+    sql = "SELECT * FROM defects WHERE project_id=?"
+    params: list[Any] = [ctx.project_id]
+    if args.status:
+        sql += " AND status=?"
+        params.append(args.status)
+    if args.runId:
+        sql += " AND run_id=?"
+        params.append(args.runId)
+    sql += " ORDER BY created_at DESC, id DESC LIMIT 100"
+    with rt.db() as conn:
+        rows = conn.execute(sql, tuple(params)).fetchall()
+    items = [_defect_wire(r) for r in rows]
+    by_status: dict[str, int] = {}
+    for item in items:
+        by_status[item["status"]] = by_status.get(item["status"], 0) + 1
+    return {"items": items, "summary": {"total": len(items), "byStatus": by_status}}
+
+
+class DefectCreateArgs(BaseModel):
+    title: str = Field(min_length=1, max_length=200, description="缺陷标题")
+    severity: str = Field(default="major", description="严重程度：blocker | critical | major | minor")
+    runId: str | None = Field(default=None, description="关联执行报告 ID")
+    caseId: str | None = Field(default=None, description="关联测试用例 ID")
+    caseName: str = Field(default="", description="关联用例名称")
+    summary: str = Field(default="", description="缺陷描述与复现说明")
+
+
+@register_tool(
+    name="defect_create",
+    description="创建一条接口缺陷记录（需人工确认）。自动脱敏附带上下文。",
+    domain="governance",
+    risk="write",
+    requires_confirmation=True,
+    args_model=DefectCreateArgs,
+    tags=["defect", "bug", "write"],
+)
+def _defect_create(args: DefectCreateArgs, ctx: ToolContext) -> dict[str, Any]:
+    from ..routers.defects import create_defect_record
+
+    with rt.db() as conn:
+        return create_defect_record(
+            conn,
+            project_id=ctx.project_id,
+            title=args.title,
+            severity=args.severity if args.severity in {"blocker", "critical", "major", "minor"} else "major",
+            run_id=args.runId,
+            case_id=args.caseId,
+            case_name=args.caseName,
+            summary=args.summary,
+            created_by=ctx.user_id,
+        )
+
+
 

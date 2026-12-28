@@ -632,8 +632,12 @@ def chat_with_project(
     try:
         from .routers.docs import load_project_docs_summary
         from .runtime import rt as _rt
+        from .services.knowledge import search_doc_chunks
         with _rt.db() as _conn:
-            doc_summaries = load_project_docs_summary(_conn, project_id)
+            doc_chunks = search_doc_chunks(_conn, project_id, goal, limit=5) if goal else []
+            doc_summaries = load_project_docs_summary(_conn, project_id, limit=6)
+        if doc_chunks:
+            instruction['projectDocChunks'] = doc_chunks
         if doc_summaries:
             instruction['projectDocs'] = doc_summaries
     except Exception:

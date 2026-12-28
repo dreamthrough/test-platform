@@ -101,7 +101,7 @@ docker compose up -d --build
 
 ## Agent 工具化（Tool Registry / MCP Server / Skills）
 
-平台将核心能力封装为 **29 个标准 Agent Tool**（`backend/agent_tools/`），同时内置 **零依赖 MCP Server（stdio）** 与 **7 个可复用 `SKILL.md` 工作流**，既可供内置测试 Agent 调用，也可直接接入 Claude Code、Codex、Cursor、Antigravity 等外部 Agent。
+平台将核心能力封装为 **32 个标准 Agent Tool**（`backend/agent_tools/`），同时内置 **零依赖 MCP Server（stdio）** 与 **7 个可复用 `SKILL.md` 工作流**，既可供内置测试 Agent 调用，也可直接接入 Claude Code、Codex、Cursor、Antigravity 等外部 Agent。
 
 ### 1. Tool Registry 与 HTTP API
 - **统一导出 4 种 Schema**：`GET /api/agent/tools?format=generic|openai|anthropic|mcp`
@@ -115,8 +115,8 @@ docker compose up -d --build
   - 依赖与业务流：`dep_graph_get`、`flow_list`、`flow_get`
   - 夹具与数据集：`recipe_discover_templates`、`recipe_list`、`dataset_list`
   - 变更与发布门禁：`spec_diff_list`、`spec_diff_get`、`plan_list`
-  - 项目知识文档：`project_doc_list`、`project_doc_get`、`project_doc_save`
-  - 质量门控与用量分析：`case_review`、`coverage_gap_scan`、`candidate_score`、`llm_usage_summary`
+  - 项目知识文档：`project_doc_list`、`project_doc_get`、`project_doc_save`、`project_doc_search`（分块检索）
+  - 质量门控、缺陷与用量分析：`case_review`、`coverage_gap_scan`、`candidate_score`、`defect_list`、`defect_create`、`llm_usage_summary`
 - **内置 Agent 可视化**：`AgentWorkbench` 支持最多 5 步只读工具链调用（折叠展示 `ToolTraceBar`），并将 `case_update` 等写入建议渲染为 **「确认应用 / 跳过」** 卡片；即使离线分析报告，确定性的 `$.data.*` 路径修复也会自动生成一键应用卡片。
 
 ### 2. 接入外部 Agent（MCP Server）
@@ -162,7 +162,7 @@ docker compose up -d --build
 │   ├── AgentWorkbench.tsx    # 项目级测试 Agent 对话、工具调用追踪与修改确认卡片
 │   └── RunReportDialog.tsx   # 结构化执行报告与内嵌 Allure 视图
 ├── backend/                  # FastAPI + SQLAlchemy/Alembic + pytest 执行后端
-│   ├── agent_tools/          # 统一 Tool Registry（29 个标准工具，支持 OpenAI/Anthropic/MCP）
+│   ├── agent_tools/          # 统一 Tool Registry（32 个标准工具，支持 OpenAI/Anthropic/MCP）
 │   ├── mcp_server.py         # 零依赖 MCP JSON-RPC 2.0 stdio 服务
 │   ├── routers/              # REST / 流式接口（specs/cases/flows/recipes/runs/plans/ci/tools）
 │   ├── services/             # OpenAPI 解析、依赖图谱、执行准备、Diff、自愈诊断、通知

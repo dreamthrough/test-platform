@@ -72,3 +72,45 @@ def get_llm_usage_analytics(
     with rt.db() as conn:
         return summarize_llm_usage(conn, auth.project_id, limit=capped)
 
+
+@router.get("/api/analytics/overview")
+def get_quality_overview_analytics(
+    auth: AuthContext = require_project("viewer", token_scope="read"),
+):
+    """Unified quality, knowledge base, LLM usage, and job queue monitoring snapshot."""
+    from ..runtime import rt
+    from ..services.usage import summarize_llm_usage
+
+    pid = auth.project_id
+    with rt.db() as conn:
+        llm = summarize_llm_usage(conn, pid, limit=200)
+
+        defect_rows = conn.execute(
+            "SELECT status, COUNT(*) AS cnt FROM defects WHERE project_id=? GROUP BY status",
+            (pid,),
+        ).fetchall()
+        by_status = {r["status"]: int(r["cnt"]) for r in defect_rows}
+        defect_total = sum(by_status.values())
+        defect_open = sum(v for k, v in by_status.items() if k in {"open", "confirmed", "in_progress"})
+
+        doc_count = int(conn.execute("SELECT COUNT(*) FROM project_docs WHERE project_id=?", (pid,)).fetchone()[0])
+        chunk_count = int(conn.execute("SELECT COUNT(*) FROM project_doc_chunks WHERE project_id=?", (pid,)).fetchone()[0])
+
+        job_rows = conn.execute(
+            "SELECT status, COUNT(*) AS cnt FROM job_queue WHERE project_id=? GROUP BY status",
+            (pid,),
+        ).fetchall()
+        jobs_by_status = {r["status"]: int(r["cnt"]) for r in job_rows}
+
+    return {
+        "defects": {"total": defect_total, "open": defect_open, "byStatus": by_status},
+        "knowledge": {"docCount": doc_count, "chunkCount": chunk_count},
+        "llmUsage": llm,
+        "jobs": {
+            "queued": jobs_by_status.get("queued", 0),
+            "running": jobs_by_status.get("running", 0),
+            "failed": jobs_by_status.get("failed", 0),
+            "done": jobs_by_status.get("done", 0) + jobs_by_status.get("completed", 0),
+        },
+    }
+

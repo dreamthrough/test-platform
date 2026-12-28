@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from ..project_memory import contains_private_value
 from ..runtime import rt
 from ..security import AuthContext, require_project
+from ..services.knowledge import delete_doc_chunks, replace_doc_chunks, search_doc_chunks
 
 router = APIRouter()
 
@@ -88,6 +89,7 @@ def upsert_project_doc(
                WHERE id=? AND project_id=?""",
             (clean_title, normalized_type, source_name or existing["source_name"], summary, ts, existing["id"], project_id),
         )
+        replace_doc_chunks(connection, doc_id=existing["id"], project_id=project_id, content_text=clean_content)
         updated = connection.execute("SELECT * FROM project_docs WHERE id=?", (existing["id"],)).fetchone()
         return _doc_wire(updated), True
 
@@ -101,6 +103,7 @@ def upsert_project_doc(
             clean_content, summary, len(clean_content), content_hash, created_by, ts, ts,
         ),
     )
+    replace_doc_chunks(connection, doc_id=doc_id, project_id=project_id, content_text=clean_content)
     created = connection.execute("SELECT * FROM project_docs WHERE id=?", (doc_id,)).fetchone()
     return _doc_wire(created), False
 
@@ -154,6 +157,18 @@ def list_project_docs(
             continue
         items.append(_doc_wire(row))
     return {"items": items}
+
+
+@router.get("/api/project-docs/search")
+def search_project_docs(
+    q: str = "",
+    docType: str | None = None,
+    limit: int = 6,
+    auth: AuthContext = require_project("viewer", token_scope="read"),
+):
+    with rt.db() as connection:
+        hits = search_doc_chunks(connection, auth.project_id, q, limit=limit, doc_type=docType)
+    return {"query": q, "count": len(hits), "items": hits}
 
 
 @router.get("/api/project-docs/{doc_id}")
@@ -230,5 +245,6 @@ def delete_project_doc(doc_id: str, auth: AuthContext = require_project("qa", to
         ).fetchone()
         if not row:
             raise HTTPException(404, "项目文档不存在")
+        delete_doc_chunks(connection, doc_id)
         connection.execute("DELETE FROM project_docs WHERE id=? AND project_id=?", (doc_id, auth.project_id))
     return {"deleted": doc_id}

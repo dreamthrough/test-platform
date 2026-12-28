@@ -17,11 +17,54 @@ export function OverviewPage({overview,environments,onImport,onGenerate}: {overv
   const [range,setRange] = useState(7)
   const [env,setEnv] = useState('')
   const [trends,setTrends] = useState<AnalyticsTrends | null>(null)
+  const [qualitySnap, setQualitySnap] = useState<{
+    defects: { total: number; open: number; byStatus: Record<string, number> }
+    knowledge: { docCount: number; chunkCount: number }
+    llmUsage: { totalCalls: number; successRate: number; estTotalTokens: number; avgLatencyMs: number }
+    jobs: { queued: number; running: number; failed: number; done: number }
+  } | null>(null)
+  const [queueSnap, setQueueSnap] = useState<{
+    workerMode: string
+    maxConcurrentRuns: number
+    maxConcurrentRunsPerEnv: number
+    queuedCount: number
+    runningCount: number
+    items: {
+      id: string; environmentId: string; runId: string; status: string; workerId?: string | null;
+      createdAt: string; startedAt?: string | null; finishedAt?: string | null
+    }[]
+  } | null>(null)
+  const [queueMsg, setQueueMsg] = useState('')
+  const loadQueue = () => {
+    void api<NonNullable<typeof queueSnap>>('/runs/queue').then(setQueueSnap).catch(() => setQueueSnap(null))
+  }
   useEffect(() => {
     const q = new URLSearchParams({ days: String(range) })
     if (env) q.set('environmentName', env)
     void api<AnalyticsTrends>('/analytics/trends?' + q.toString()).then(setTrends).catch(() => setTrends(null))
   }, [range, env, runs.length])
+  useEffect(() => {
+    void api<typeof qualitySnap>('/analytics/overview').then(setQualitySnap).catch(() => setQualitySnap(null))
+    loadQueue()
+  }, [runs.length])
+  const recoverStuck = async () => {
+    try {
+      const res = await api<{ recovered: number }>('/runs/queue/recover', jsonBody({}))
+      setQueueMsg(res.recovered > 0 ? `已回收 ${res.recovered} 个租约超时任务` : '暂无租约超时卡死任务')
+      loadQueue()
+    } catch (e) {
+      setQueueMsg(e instanceof Error ? e.message : '回收失败')
+    }
+  }
+  const cancelQueued = async (runId: string) => {
+    try {
+      await api(`/runs/${runId}/cancel`, jsonBody({}))
+      setQueueMsg(`已取消排队任务 ${runId}`)
+      loadQueue()
+    } catch (e) {
+      setQueueMsg(e instanceof Error ? e.message : '取消失败')
+    }
+  }
   const dates = Array.from({length:range},(_,i)=>day(Date.now() - (range-1-i)*86400000))
   const rows = runs.filter(r=>(!env || env===r.environmentName) && dates.includes(day(Date.parse(r.startedAt))))
   const multi = cases.filter(c=>c.method==='FLOW' || c.steps?.length).length
@@ -208,6 +251,77 @@ export function OverviewPage({overview,environments,onImport,onGenerate}: {overv
           )}
         </section>
       </div>
+    )}
+    {qualitySnap && (
+      <div className="metrics" style={{marginTop:16}} aria-label="质量效能与任务监控">
+        <div className="metric">
+          <span className="metric__label">缺陷跟踪</span>
+          <span className="metric__num">{qualitySnap.defects.open}<small>待处理</small></span>
+          <span className="metric__foot">累计 {qualitySnap.defects.total} 条缺陷记录</span>
+        </div>
+        <div className="metric">
+          <span className="metric__label">项目知识库</span>
+          <span className="metric__num">{qualitySnap.knowledge.chunkCount}<small>分块</small></span>
+          <span className="metric__foot">已索引 {qualitySnap.knowledge.docCount} 份 PRD/规则文档</span>
+        </div>
+        <div className="metric">
+          <span className="metric__label">LLM 调用账本</span>
+          <span className="metric__num">{qualitySnap.llmUsage.totalCalls}<small>次</small></span>
+          <span className="metric__foot">
+            ≈ {qualitySnap.llmUsage.estTotalTokens} tokens · 成功率 {qualitySnap.llmUsage.successRate}%
+          </span>
+        </div>
+        <div className="metric">
+          <span className="metric__label">执行队列监控</span>
+          <span className="metric__num">{qualitySnap.jobs.running + qualitySnap.jobs.queued}<small>活跃</small></span>
+          <span className="metric__foot">
+            排队 {qualitySnap.jobs.queued} · 运行 {qualitySnap.jobs.running} · 失败 {qualitySnap.jobs.failed}
+          </span>
+        </div>
+      </div>
+    )}
+    {queueSnap && (
+      <section className="card chart-card" style={{marginTop:16}} aria-label="任务队列与 Worker 监控">
+        <div className="chart-card__head">
+          <div>
+            <h2 className="chart-card__title">任务队列与 Worker 监控</h2>
+            <p className="chart-card__sub">
+              模式：{queueSnap.workerMode} · 全局并发上限 {queueSnap.maxConcurrentRuns} · 单环境并发 {queueSnap.maxConcurrentRunsPerEnv}
+              {queueMsg ? ` · ${queueMsg}` : ''}
+            </p>
+          </div>
+          <div className="row" style={{gap:8}}>
+            <button type="button" className="btn btn--sm" onClick={() => void recoverStuck()}>回收超时任务</button>
+            <button type="button" className="btn btn--sm" onClick={loadQueue}>刷新</button>
+          </div>
+        </div>
+        {queueSnap.items.length ? (
+          <ul className="overview-insight-list">
+            {queueSnap.items.slice(0, 8).map((job) => (
+              <li key={job.id}>
+                <div className="overview-insight-list__main">
+                  <div className="overview-insight-list__title">
+                    <a className="btn--link mono" href={`#/report-detail/${job.runId}`}>{job.runId}</a>
+                    <span className="small muted">{job.environmentId}{job.workerId ? ` · Worker ${job.workerId}` : ''}</span>
+                  </div>
+                  <span className="overview-insight-list__sub">
+                    创建 {job.createdAt.slice(0, 19).replace('T', ' ')}
+                    {job.finishedAt ? ` · 结束 ${job.finishedAt.slice(11, 19)}` : ''}
+                  </span>
+                </div>
+                <div className="row" style={{gap:8}}>
+                  <Tag value={job.status} />
+                  {job.status === 'queued' && (
+                    <button type="button" className="btn btn--sm" onClick={() => void cancelQueued(job.runId)}>取消排队</button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <Empty>当前无独立 Worker 队列记录（inline 模式下请求在本地进程内直接执行）</Empty>
+        )}
+      </section>
     )}
   </Frame>
 }

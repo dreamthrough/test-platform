@@ -151,6 +151,28 @@ export function RunReportDialog({ run, onClose }: { run: RunSummary | RunRecord 
     }
   }
 
+  const createDefectFromProposal = async (proposal: HealingProposal) => {
+    setHealingBusyId(proposal.id)
+    setHealingMessage('')
+    try {
+      const defect = await api<{ id: string; title: string }>(
+        '/defects/from-run',
+        jsonBody({
+          runId: run.id,
+          caseId: proposal.caseId,
+          caseName: proposal.caseName,
+          severity: proposal.classification === 'bug' ? 'critical' : 'major',
+          summary: `${proposal.summary}\n${proposal.reasoning || ''}`.trim(),
+        }),
+      )
+      setHealingMessage(`已创建缺陷 #${defect.id}：${defect.title}`)
+    } catch (error) {
+      setHealingMessage(error instanceof Error ? error.message : '创建缺陷失败')
+    } finally {
+      setHealingBusyId('')
+    }
+  }
+
   const showPage = (next: number) => {
     setPage(next)
     resultsScroll.current?.scrollTo({ top: 0 })
@@ -246,6 +268,14 @@ export function RunReportDialog({ run, onClose }: { run: RunSummary | RunRecord 
                               应用修复并复测
                             </button>
                           )}
+                          <button
+                            type="button"
+                            className="button-secondary"
+                            disabled={healingBusyId === item.id}
+                            onClick={() => void createDefectFromProposal(item)}
+                          >
+                            转缺陷
+                          </button>
                           {item.status === 'pending' && (
                             <button
                               type="button"

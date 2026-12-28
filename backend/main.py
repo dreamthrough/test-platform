@@ -134,6 +134,7 @@ from .routers import agent as agent_router  # noqa: E402
 from .routers import auth as auth_router  # noqa: E402
 from .routers import cases as cases_router  # noqa: E402
 from .routers import ci as ci_router  # noqa: E402
+from .routers import defects as defects_router  # noqa: E402
 from .routers import docs as docs_router  # noqa: E402
 from .routers import environments as environments_router  # noqa: E402
 from .routers import flows as flows_router  # noqa: E402
@@ -210,6 +211,7 @@ app.include_router(providers_router.router)
 app.include_router(workspace_state_router.router)
 app.include_router(specs_router.router)
 app.include_router(docs_router.router)
+app.include_router(defects_router.router)
 app.include_router(environments_router.router)
 app.include_router(cases_router.router)
 app.include_router(flows_router.router)

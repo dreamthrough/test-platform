@@ -567,3 +567,42 @@ llm_usage = Table(
     Column("created_at", Text, nullable=False),
 )
 Index("llm_usage_by_project", llm_usage.c.project_id, llm_usage.c.created_at)
+
+project_doc_chunks = Table(
+    "project_doc_chunks",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("doc_id", Text, nullable=False),
+    Column("project_id", Text, nullable=False, server_default="default"),
+    Column("chunk_index", Integer, nullable=False),
+    Column("heading", Text, nullable=False, server_default=""),
+    Column("content_text", Text, nullable=False, server_default=""),
+    Column("char_count", Integer, nullable=False, server_default="0"),
+    Column("created_at", Text, nullable=False),
+)
+Index("project_doc_chunks_by_doc", project_doc_chunks.c.doc_id, project_doc_chunks.c.chunk_index)
+Index("project_doc_chunks_by_project", project_doc_chunks.c.project_id, project_doc_chunks.c.doc_id)
+
+defects = Table(
+    "defects",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("project_id", Text, nullable=False, server_default="default"),
+    Column("title", Text, nullable=False),
+    Column("severity", Text, nullable=False, server_default="major"),  # blocker | critical | major | minor
+    Column("status", Text, nullable=False, server_default="open"),  # open | confirmed | in_progress | resolved | closed | wontfix
+    Column("run_id", Text, nullable=True),
+    Column("case_id", Text, nullable=True),
+    Column("case_name", Text, nullable=False, server_default=""),
+    Column("endpoint_path", Text, nullable=False, server_default=""),
+    Column("method", Text, nullable=False, server_default=""),
+    Column("environment_name", Text, nullable=False, server_default=""),
+    Column("summary", Text, nullable=False, server_default=""),
+    Column("evidence_json", Text, nullable=False, server_default="{}"),
+    Column("verification_run_id", Text, nullable=True),
+    Column("created_by", Text, nullable=True),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+)
+Index("defects_by_project", defects.c.project_id, defects.c.status, defects.c.created_at)
+Index("defects_by_run", defects.c.run_id)

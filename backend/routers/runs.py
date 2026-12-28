@@ -25,7 +25,7 @@ from ..services.execution import (
     run_summary_wire,
     run_wire,
 )
-from ..services.queue import cancel_queued_run, enqueue_job, queue_status, worker_mode
+from ..services.queue import cancel_queued_run, enqueue_job, queue_status, recover_expired_leases, worker_mode
 from ..services.secrets import save_environment_secrets
 from .cases import case_wire
 from .flows import suite_case_ids
@@ -121,6 +121,13 @@ def get_run_queue(auth: AuthContext = require_project("viewer", token_scope="rea
 def cancel_run(run_id: str, auth: AuthContext = require_project("dev", token_scope="run")):
     with rt.db() as connection:
         return cancel_queued_run(connection, run_id, auth.project_id)
+
+
+@router.post("/api/runs/queue/recover")
+def recover_stuck_queue_jobs(auth: AuthContext = require_project("qa", token_scope="run")):
+    with rt.db() as connection:
+        recovered = recover_expired_leases(connection)
+    return {"recovered": recovered}
 
 
 @router.get("/api/runs/{run_id}")

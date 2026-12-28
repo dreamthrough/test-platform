@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo, useState } from 'react'
 import { Platform, Empty, Frame, Icon, Pills, SearchBox, Select, Stamp, Tag, elapsed, percent } from './Layout'
 import { Table } from './Table'
 import { ExecutionContextCard, FailureClustersBar, InlineReportCaseCard } from '../ReportEvidence'
-import { api } from '../lib/api'
+import { api, jsonBody } from '../lib/api'
 import { formatDate } from '../lib/formatDate'
 import { canRunInEnvironment } from '../lib/environment'
 import { isRunPending } from '../lib/reports'
@@ -62,6 +62,21 @@ export function ReportsPage() {
   const [envFilter,setEnvFilter] = useState('')
   const [selected,setSelected] = useState('')
   const [page,setPage] = useState(1)
+  const [defects, setDefects] = useState<{
+    id: string; title: string; severity: string; status: string; runId?: string | null; endpointPath?: string
+  }[]>([])
+  const loadDefects = () => {
+    void api<{ items: typeof defects }>('/defects').then((d) => setDefects(d.items || [])).catch(() => undefined)
+  }
+  useEffect(() => { loadDefects() }, [runs.length])
+  const updateDefectStatus = async (id: string, nextStatus: string) => {
+    try {
+      await api(`/defects/${id}`, { ...jsonBody({ status: nextStatus }), method: 'PATCH' })
+      loadDefects()
+    } catch {
+      // ignore transient error
+    }
+  }
   const envNames = useMemo(() => Array.from(new Set(runs.map((r) => r.environmentName).filter(Boolean))), [runs])
   const matches = runs.filter(r => {
     if (kindFilter && r.kind !== kindFilter) return false
@@ -114,6 +129,39 @@ export function ReportsPage() {
       <button className="btn btn--primary" onClick={() => showRun(current.id)}>查看完整报告 / Allure</button></div></div>
       <div className="card"><div className="card__head"><div className="card__title">失败用例</div><span className="topbar__spacer"/><a className="btn--link small" href={reportUrl(current.id)}>全部</a></div>
         {failed?.length ? <ul className="list">{failed.slice(0,8).map((r,i) => <li key={i}><span className="status status--fail"/><span className="t">{r.name}<span>{r.message || r.responseMessage || r.outcome}</span></span></li>)}</ul> : <Empty>{error || (!report ? '正在读取…' : current.failCount ? '暂无失败明细' : '暂无失败用例')}</Empty>}
+      </div>
+      <div className="card">
+        <div className="card__head">
+          <div className="card__title">缺陷跟踪（{defects.filter((d) => d.status !== 'closed').length} 未关闭）</div>
+          <span className="topbar__spacer"/>
+          <button type="button" className="btn--link small" onClick={loadDefects}>刷新</button>
+        </div>
+        {defects.length ? (
+          <ul className="list">
+            {defects.slice(0, 6).map((d) => (
+              <li key={d.id} style={{alignItems:'center'}}>
+                <span className={'status ' + (d.status === 'closed' || d.status === 'resolved' ? 'status--ok' : 'status--fail')} />
+                <span className="t">
+                  {d.title}
+                  <span>#{d.id} · {d.severity}{d.runId ? ` · 报告 ${d.runId}` : ''}</span>
+                </span>
+                <select
+                  aria-label={`更新缺陷 ${d.id} 状态`}
+                  value={d.status}
+                  onChange={(e) => void updateDefectStatus(d.id, e.target.value)}
+                  style={{fontSize:12, padding:'2px 6px', borderRadius:4, border:'1px solid var(--line-dark)'}}
+                >
+                  <option value="open">待处理</option>
+                  <option value="confirmed">已确认</option>
+                  <option value="in_progress">修复中</option>
+                  <option value="resolved">已解决</option>
+                  <option value="closed">已关闭</option>
+                  <option value="wontfix">不修复</option>
+                </select>
+              </li>
+            ))}
+          </ul>
+        ) : <Empty>暂无缺陷记录（可在报告自愈卡片中点击“转缺陷”）</Empty>}
       </div></> : <div className="card"><Empty>选择报告查看执行结果</Empty></div>}</div>
     </div>
   </Frame>
