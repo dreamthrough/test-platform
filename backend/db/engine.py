@@ -328,6 +328,7 @@ def ensure_schema(engine: Engine) -> None:
             "project_id": "TEXT NOT NULL DEFAULT 'default'",
             "variables_json": "TEXT NOT NULL DEFAULT '[]'",
             "health_json": "TEXT",
+            "env_tier": "TEXT NOT NULL DEFAULT 'test'",
             "updated_at": "TEXT",
         },
         "specs": {

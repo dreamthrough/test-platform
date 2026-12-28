@@ -83,6 +83,96 @@ function CopyButton({ text, label = '复制' }: { text: string; label?: string }
   )
 }
 
+export function FailureClustersBar({ results }: { results: RunResult[] }) {
+  const clusters = useMemo(() => {
+    const map = new Map<string, { kind: string; label: string; count: number; samples: string[] }>()
+    const pushItem = (r: RunResult, labelPrefix?: string) => {
+      const name = labelPrefix ? `${labelPrefix} · ${r.name}` : r.name
+      const failedAssertions = (r.assertionResults || []).filter((a) => !a.passed)
+      let kind = 'other'
+      let label = '其他执行失败'
+
+      if (
+        (r.actualStatus === 401 || r.actualStatus === 403) &&
+        r.expectedStatus !== 401 &&
+        r.expectedStatus !== 403
+      ) {
+        const codePart = r.actualBusinessCode != null ? `/${String(r.actualBusinessCode)}` : ''
+        kind = 'auth_error'
+        label = `鉴权/权限拒绝 (${r.actualStatus}${codePart})`
+      } else {
+        const wrapperMismatch = failedAssertions.find(
+          (a) =>
+            a.type === 'jsonpath' &&
+            a.message?.includes('不存在') &&
+            a.target.startsWith('$.') &&
+            !a.target.startsWith('$.data.') &&
+            a.target !== '$.code' &&
+            a.target !== '$.message',
+        )
+        if (wrapperMismatch) {
+          kind = 'assertion_path'
+          label = `断言路径不存在（疑似缺少 $.data.*）`
+        } else if (r.actualStatus != null && r.expectedStatus != null && r.actualStatus !== r.expectedStatus) {
+          kind = 'status_mismatch'
+          label = `状态码不符（预期 ${r.expectedStatus} → 实际 ${r.actualStatus}）`
+        } else if (failedAssertions.length > 0) {
+          kind = 'assertion_fail'
+          label = `断言失败（${failedAssertions[0].target}）`
+        } else if (r.message) {
+          label = r.message.slice(0, 36)
+        }
+      }
+
+      const key = `${kind}:${label}`
+      const existing = map.get(key)
+      if (existing) {
+        existing.count += 1
+        if (existing.samples.length < 3) existing.samples.push(name)
+      } else {
+        map.set(key, { kind, label, count: 1, samples: [name] })
+      }
+    }
+
+    for (const r of results) {
+      if (r.steps?.length) {
+        for (const s of r.steps) {
+          if (s.outcome === 'failed' || s.outcome === 'error') pushItem(s, r.name)
+        }
+      } else if (r.outcome === 'failed' || r.outcome === 'error') {
+        pushItem(r)
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.count - a.count)
+  }, [results])
+
+  if (!clusters.length) return null
+  const totalFailed = clusters.reduce((sum, c) => sum + c.count, 0)
+
+  return (
+    <section className="rd-clusters" aria-label="失败根因聚类">
+      <div className="rd-clusters__head">
+        <AlertTriangle size={14} aria-hidden="true" />
+        <strong>失败根因聚类</strong>
+        <span className="rd-clusters__sub">{clusters.length} 类 · 共 {totalFailed} 项失败</span>
+      </div>
+      <div className="rd-clusters__list">
+        {clusters.map((c) => (
+          <div
+            key={`${c.kind}:${c.label}`}
+            className={`rd-cluster-chip rd-cluster-chip--${c.kind}`}
+            title={c.samples.join('\n')}
+          >
+            <span className="rd-cluster-chip__label">{c.label}</span>
+            <span className="rd-cluster-chip__count">×{c.count}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
 export function ExecutionContextCard({
   context,
   compact = false,
@@ -228,6 +318,141 @@ function KeyValueTable({ data }: { data: Record<string, unknown> }) {
   )
 }
 
+function formatCompareValue(value: unknown, missingLabel = '未返回'): string {
+  if (value === undefined || value === null) return missingLabel
+  if (typeof value === 'string') return value === '' ? '""（空字符串）' : value
+  if (typeof value === 'boolean' || typeof value === 'number') return String(value)
+  try {
+    const text = JSON.stringify(value)
+    return text.length > 140 ? text.slice(0, 140) + '…' : text
+  } catch {
+    return String(value)
+  }
+}
+
+const OPERATOR_LABEL: Record<string, string> = {
+  eq: '等于',
+  neq: '不等于',
+  contains: '包含',
+  not_contains: '不包含',
+  exists: '存在',
+  not_exists: '不存在',
+  gt: '>',
+  gte: '>=',
+  lt: '<',
+  lte: '<=',
+  regex: '正则匹配',
+  schema: '符合 Schema',
+  lte_ms: '耗时 ≤',
+}
+
+function ExpectedActualCompare({ result }: { result: RunResult }) {
+  type Row = {
+    key: string
+    item: string
+    operator: string
+    expected: string
+    actual: string
+    passed: boolean
+    detail?: string
+  }
+  const rows: Row[] = []
+
+  if (result.expectedStatus != null || result.actualStatus != null) {
+    const statusOk = result.expectedStatus == null || result.actualStatus === result.expectedStatus
+    rows.push({
+      key: 'http-status',
+      item: 'HTTP 状态码',
+      operator: '等于',
+      expected: result.expectedStatus != null ? String(result.expectedStatus) : '—',
+      actual: result.actualStatus != null ? String(result.actualStatus) : '未返回',
+      passed: statusOk,
+    })
+  }
+
+  if (result.expectedBusinessCodes?.length || result.actualBusinessCode != null) {
+    const expectedCodes = result.expectedBusinessCodes || []
+    const codeOk = !expectedCodes.length || (
+      result.actualBusinessCode != null && expectedCodes.map(String).includes(String(result.actualBusinessCode))
+    )
+    rows.push({
+      key: 'biz-code',
+      item: '业务码 (code)',
+      operator: expectedCodes.length > 1 ? '属于' : '等于',
+      expected: expectedCodes.length ? expectedCodes.join(' / ') : '—',
+      actual: result.actualBusinessCode != null ? String(result.actualBusinessCode) : '未返回',
+      passed: codeOk,
+    })
+  }
+
+  for (const [idx, a] of (result.assertionResults || []).entries()) {
+    const opLabel = OPERATOR_LABEL[a.operator] || a.operator
+    const targetText = a.type === 'latency_ms' ? '响应耗时 (ms)' : `[${a.type}] ${a.target}`
+    const actualMissing = a.message?.includes('不存在') ? '路径不存在' : '未返回'
+    const expectedText = a.operator === 'exists'
+      ? '路径存在'
+      : a.operator === 'not_exists'
+        ? '路径不存在'
+        : formatCompareValue(a.expected, '—')
+    rows.push({
+      key: `assert-${idx}`,
+      item: targetText,
+      operator: opLabel,
+      expected: expectedText,
+      actual: formatCompareValue(a.actual, actualMissing),
+      passed: a.passed,
+      detail: !a.passed ? a.message : undefined,
+    })
+  }
+
+  if (!rows.length) return null
+  const failCount = rows.filter((r) => !r.passed).length
+  const passCount = rows.length - failCount
+
+  return (
+    <div className={`rd-compare${failCount > 0 ? ' has-fail' : ''}`}>
+      <div className="rd-compare__head">
+        <span className="rd-block__label">期望 vs 实际数据对比</span>
+        <span className={`rd-badge ${failCount > 0 ? 'rd-badge--fail' : 'rd-badge--ok'}`}>
+          {failCount > 0 ? `${failCount} 项不符 / ${passCount} 项通过` : `全部 ${passCount} 项一致`}
+        </span>
+      </div>
+      <div className="rd-compare__wrap">
+        <table className="rd-compare__table">
+          <thead>
+            <tr>
+              <th>校验项</th>
+              <th>条件</th>
+              <th>期望值</th>
+              <th>实际值</th>
+              <th>结果</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.key} className={row.passed ? 'is-pass' : 'is-fail'}>
+                <td className="rd-compare__item"><code className="mono">{row.item}</code></td>
+                <td className="rd-compare__op">{row.operator}</td>
+                <td className="rd-compare__expected"><code className="mono">{row.expected}</code></td>
+                <td className="rd-compare__actual">
+                  <code className="mono">{row.actual}</code>
+                  {row.detail && <div className="rd-compare__hint">{row.detail}</div>}
+                </td>
+                <td className="rd-compare__status">
+                  <span className={`rd-compare__pill ${row.passed ? 'is-pass' : 'is-fail'}`}>
+                    {row.passed ? <CheckCircle2 size={12} aria-hidden="true" /> : <AlertTriangle size={12} aria-hidden="true" />}
+                    {row.passed ? '通过' : '不符'}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 function AttemptList({ attempts }: { attempts: RecoveryAttempt[] }) {
   return (
     <ul>
@@ -356,6 +581,8 @@ export function HttpExchangeView({
           </div>
         )}
 
+        <ExpectedActualCompare result={result} />
+
         {(result.message || result.responseMessage || !!result.missingFields?.length || !!result.fieldErrors?.length) && (
           <div className="rd-alert" data-kind="fail">
             {result.message && <p>{result.message}</p>}
@@ -370,22 +597,6 @@ export function HttpExchangeView({
                 ))}
               </ul>
             )}
-          </div>
-        )}
-
-        {!!result.assertionResults?.length && (
-          <div className="rd-block">
-            <div className="rd-block__label">
-              自定义断言（{result.assertionResults.filter((a) => a.passed).length}/{result.assertionResults.length} 通过）
-            </div>
-            <ul className="rd-assertions">
-              {result.assertionResults.map((a, idx) => (
-                <li key={idx} className={a.passed ? 'is-pass' : 'is-fail'}>
-                  {a.passed ? <CheckCircle2 size={13} aria-hidden="true" /> : <AlertTriangle size={13} aria-hidden="true" />}
-                  <span><strong>[{a.type}]</strong> <code className="mono">{a.target}</code> {a.operator} — {a.message}</span>
-                </li>
-              ))}
-            </ul>
           </div>
         )}
 
@@ -445,8 +656,9 @@ export function InlineReportCaseCard({
   onToggle: () => void
 }) {
   const isFail = result.outcome === 'failed' || result.outcome === 'error' || !!result.steps?.some((s) => s.outcome === 'failed' || s.outcome === 'error')
-  const outcomeLabel = result.outcome === 'passed' ? '通过' : result.outcome === 'skipped' ? '跳过' : '失败'
-  const outcomeClass = result.outcome === 'passed' ? 'ok' : result.outcome === 'skipped' ? 'off' : 'fail'
+  const isUnverified = result.outcome === 'passed' && !isFail && !(result.assertionResults?.length || result.expectedBusinessCodes?.length || result.steps?.length)
+  const outcomeLabel = isUnverified ? '已通(无断言)' : result.outcome === 'passed' ? '通过' : result.outcome === 'skipped' ? '跳过' : '失败'
+  const outcomeClass = isUnverified ? 'warn' : result.outcome === 'passed' ? 'ok' : result.outcome === 'skipped' ? 'off' : 'fail'
   const steps = result.steps || []
 
   return (

@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { Platform, Empty, Frame, Icon, Pills, SearchBox, Select, Stamp, Tag, elapsed, percent } from './Layout'
 import { Table } from './Table'
-import { ExecutionContextCard, InlineReportCaseCard } from '../ReportEvidence'
+import { ExecutionContextCard, FailureClustersBar, InlineReportCaseCard } from '../ReportEvidence'
 import { api } from '../lib/api'
 import { formatDate } from '../lib/formatDate'
 import { canRunInEnvironment } from '../lib/environment'
@@ -195,6 +195,7 @@ export function ReportDetail({id,onRun,busy,environment}: {id:string;onRun:Run;b
       </div>
 
       <ExecutionContextCard context={r.executionContext} />
+      {r.results.length > 0 && <FailureClustersBar results={r.results} />}
 
       <div className="card">
         <div className="toolbar">

@@ -271,3 +271,219 @@ def _plan_list(_args: EmptyArgs, ctx: ToolContext) -> dict[str, Any]:
             (ctx.project_id,),
         ).fetchall()
     return {"items": [plan_wire(r, environment_name=env_names.get(r["environment_id"])) for r in rows]}
+
+
+# ---------------------------------------------------------------------------
+# 4. Project Knowledge Docs (PRD / Business Rules / Architecture)
+# ---------------------------------------------------------------------------
+
+class ProjectDocListArgs(BaseModel):
+    docType: Literal["prd", "business_rule", "architecture", "api_note", "other"] | None = Field(default=None, description="可选按类型筛选")
+    query: str = Field(default="", description="按标题或摘要关键词检索")
+
+
+@register_tool(
+    name="project_doc_list",
+    description="列出当前项目已导入的 PRD 需求文档、业务规则与架构说明（含摘要，不含全文）。",
+    domain="knowledge",
+    risk="read",
+    args_model=ProjectDocListArgs,
+    tags=["prd", "docs", "read"],
+)
+def _project_doc_list(args: ProjectDocListArgs, ctx: ToolContext) -> dict[str, Any]:
+    q = (args.query or "").strip().lower()
+    with rt.db() as conn:
+        rows = conn.execute(
+            "SELECT id, title, doc_type, source_name, summary, char_count, updated_at FROM project_docs WHERE project_id=? ORDER BY updated_at DESC, id DESC",
+            (ctx.project_id,),
+        ).fetchall()
+    items = []
+    for r in rows:
+        if args.docType and r["doc_type"] != args.docType:
+            continue
+        if q and q not in f"{r['title']} {r['summary']} {r['source_name']}".lower():
+            continue
+        items.append({
+            "id": r["id"],
+            "title": r["title"],
+            "docType": r["doc_type"],
+            "sourceName": r["source_name"],
+            "summary": r["summary"],
+            "charCount": r["char_count"],
+            "updatedAt": r["updated_at"],
+        })
+    return {"items": items}
+
+
+class ProjectDocGetArgs(BaseModel):
+    docId: str = Field(min_length=1, description="项目文档 ID")
+
+
+@register_tool(
+    name="project_doc_get",
+    description="读取指定 PRD 或项目知识文档的完整正文，用于理解业务规则、状态机和角色权限矩阵。",
+    domain="knowledge",
+    risk="read",
+    args_model=ProjectDocGetArgs,
+    tags=["prd", "docs", "read"],
+)
+def _project_doc_get(args: ProjectDocGetArgs, ctx: ToolContext) -> dict[str, Any]:
+    with rt.db() as conn:
+        row = conn.execute(
+            "SELECT * FROM project_docs WHERE id=? AND project_id=?",
+            (args.docId, ctx.project_id),
+        ).fetchone()
+    if not row:
+        raise ToolError("not_found", f"项目文档不存在：{args.docId}", status_code=404)
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "docType": row["doc_type"],
+        "sourceName": row["source_name"],
+        "summary": row["summary"],
+        "charCount": row["char_count"],
+        "content": row["content_text"],
+        "updatedAt": row["updated_at"],
+    }
+
+
+class ProjectDocSaveArgs(BaseModel):
+    title: str = Field(min_length=1, max_length=160, description="文档标题")
+    docType: Literal["prd", "business_rule", "architecture", "api_note", "other"] = Field(default="prd", description="文档类型")
+    content: str = Field(min_length=1, description="UTF-8 文档正文（拒绝包含明文密码/Token/密钥）")
+    sourceName: str = Field(default="agent-import", description="来源文件名或备注")
+
+
+@register_tool(
+    name="project_doc_save",
+    description="导入或更新一份项目知识文档（PRD / 业务规则 / 架构说明），自动去重并拦截明文凭据。",
+    domain="knowledge",
+    risk="write",
+    args_model=ProjectDocSaveArgs,
+    tags=["prd", "docs", "write"],
+)
+def _project_doc_save(args: ProjectDocSaveArgs, ctx: ToolContext) -> dict[str, Any]:
+    from ..routers.docs import upsert_project_doc
+
+    try:
+        with rt.db() as conn:
+            doc, deduplicated = upsert_project_doc(
+                conn,
+                project_id=ctx.project_id,
+                title=args.title,
+                content_text=args.content,
+                doc_type=args.docType,
+                source_name=args.sourceName,
+                created_by=ctx.user_id,
+            )
+    except ValueError as exc:
+        raise ToolError("invalid_document", str(exc), status_code=400) from None
+    return {**doc, "deduplicated": deduplicated}
+
+
+# ---------------------------------------------------------------------------
+# 5. Case Quality Audit & Coverage Gap Scanning
+# ---------------------------------------------------------------------------
+
+class CaseReviewArgs(BaseModel):
+    endpointId: str | None = Field(default=None, description="可选按接口 ID 筛选体检范围")
+    onlyIssues: bool = Field(default=False, description="为 true 时仅返回待修改或无效的用例")
+
+
+@register_tool(
+    name="case_review",
+    description="对测试用例执行五维质量体检（业务断言完整性、负向路径参数真实性、authOverride 误用、$.data.* 包裹路径、重复签名），输出可用/待修改/无效评分。",
+    domain="governance",
+    risk="read",
+    args_model=CaseReviewArgs,
+    tags=["quality", "review", "read"],
+)
+def _case_review(args: CaseReviewArgs, ctx: ToolContext) -> dict[str, Any]:
+    from ..routers.cases import case_wire
+    from ..services.quality import audit_cases_quality
+
+    with rt.db() as conn:
+        case_rows = conn.execute("SELECT * FROM cases WHERE project_id=?", (ctx.project_id,)).fetchall()
+        ep_rows = conn.execute("SELECT * FROM endpoints WHERE project_id=?", (ctx.project_id,)).fetchall()
+    cases = [case_wire(r) for r in case_rows]
+    if args.endpointId:
+        cases = [c for c in cases if c.get("endpointId") == args.endpointId]
+    ep_map = {r["id"]: decode_endpoint(r) for r in ep_rows}
+    report = audit_cases_quality(cases, ep_map)
+    if args.onlyIssues:
+        report["items"] = [i for i in report["items"] if i["verdict"] != "ready"]
+    return report
+
+
+@register_tool(
+    name="coverage_gap_scan",
+    description="对比 OpenAPI 文档契约与已有测试用例，扫描未覆盖接口、缺少负向用例的接口以及未覆盖的文档错误码。",
+    domain="governance",
+    risk="read",
+    args_model=EmptyArgs,
+    tags=["coverage", "quality", "read"],
+)
+def _coverage_gap_scan(_args: EmptyArgs, ctx: ToolContext) -> dict[str, Any]:
+    from ..routers.cases import case_wire
+    from ..services.quality import scan_coverage_gaps
+
+    with rt.db() as conn:
+        spec_types = {
+            r["id"]: r["source_type"]
+            for r in conn.execute("SELECT id, source_type FROM specs WHERE project_id=?", (ctx.project_id,)).fetchall()
+        }
+        ep_rows = conn.execute("SELECT * FROM endpoints WHERE project_id=?", (ctx.project_id,)).fetchall()
+        case_rows = conn.execute("SELECT * FROM cases WHERE project_id=?", (ctx.project_id,)).fetchall()
+    endpoints = [decode_endpoint(r) for r in ep_rows]
+    cases = [case_wire(r) for r in case_rows]
+    return scan_coverage_gaps(endpoints, cases, spec_types=spec_types)
+
+
+# ---------------------------------------------------------------------------
+# 6. LLM Usage Ledger & Evolution Candidate Gate
+# ---------------------------------------------------------------------------
+
+@register_tool(
+    name="llm_usage_summary",
+    description="查看当前项目的 LLM 调用账本汇总（总调用数、成功率、估算 Token、平均耗时、按阶段/模型分布）。",
+    domain="governance",
+    risk="read",
+    args_model=EmptyArgs,
+    tags=["llm", "cost", "analytics", "read"],
+)
+def _llm_usage_summary(_args: EmptyArgs, ctx: ToolContext) -> dict[str, Any]:
+    from ..services.usage import summarize_llm_usage
+
+    with rt.db() as conn:
+        return summarize_llm_usage(conn, ctx.project_id)
+
+
+class CandidateScoreArgs(BaseModel):
+    candidate: dict[str, Any] = Field(description="待评估的候选用例对象（含 name/expectedStatus/assertions/pathValues 等）")
+    endpointId: str | None = Field(default=None, description="可选关联接口 ID，用于校验前置条件与 $.data.* 包裹路径")
+    threshold: float = Field(default=0.90, ge=0.0, le=1.0, description="准入门槛分（默认 0.90）")
+
+
+@register_tool(
+    name="candidate_score",
+    description="对 AI 生成的补测候选用例进行确定性评分门控（低于阈值自动 reject，防止低质量仅状态码用例入库）。",
+    domain="governance",
+    risk="read",
+    args_model=CandidateScoreArgs,
+    tags=["evolution", "quality", "read"],
+)
+def _candidate_score(args: CandidateScoreArgs, ctx: ToolContext) -> dict[str, Any]:
+    from ..services.quality import score_candidate_case
+
+    ep = None
+    if args.endpointId:
+        with rt.db() as conn:
+            row = conn.execute(
+                "SELECT * FROM endpoints WHERE id=? AND project_id=?", (args.endpointId, ctx.project_id)
+            ).fetchone()
+            if row:
+                ep = decode_endpoint(row)
+    return score_candidate_case(args.candidate, endpoint=ep, threshold=args.threshold)
+
+
+

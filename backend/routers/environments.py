@@ -52,6 +52,7 @@ def environment_wire(row, connection=None) -> dict[str, Any]:
         "configuredAuthKeys": secret_info["configuredAuthKeys"],
         "timeoutSec": secret_info["timeoutSec"],
         "health": health,
+        "envTier": (row["env_tier"] if "env_tier" in row.keys() and row["env_tier"] else "test"),
         "updatedAt": row["updated_at"],
     }
 
@@ -77,6 +78,7 @@ class EnvironmentRequest(BaseModel):
     name: str
     baseUrl: str = ""
     authType: str = "none"
+    envTier: str | None = None
     variables: list[EnvironmentVariable] | None = None
     authSecrets: dict[str, str] | None = None
     secretVariables: dict[str, str] | None = None
@@ -110,6 +112,8 @@ def save_environment(
             raise HTTPException(400, "Base URL 必须以 http:// 或 https:// 开头")
     allowed_auth = {"none", "bearer", "basic", "api_key_header", "api_key_query", "oauth2"}
     auth_type = body.authType if body.authType in allowed_auth else "none"
+    allowed_tiers = {"dev", "test", "staging", "prod"}
+    env_tier = body.envTier if body.envTier in allowed_tiers else None
     variables = None
     if body.variables is not None:
         keys = set()
@@ -137,8 +141,8 @@ def save_environment(
         if environment_id is None:
             environment_id = uuid.uuid4().hex[:12]
             connection.execute(
-                "INSERT INTO environments(id,project_id,name,base_url,auth_type,variables_json,updated_at) VALUES(?,?,?,?,?,?,?)",
-                (environment_id, project_id, name, base_url, auth_type, json.dumps(variables or [], ensure_ascii=False), rt.now()),
+                "INSERT INTO environments(id,project_id,name,base_url,auth_type,env_tier,variables_json,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                (environment_id, project_id, name, base_url, auth_type, env_tier or "test", json.dumps(variables or [], ensure_ascii=False), rt.now()),
             )
         else:
             prev = connection.execute(
@@ -146,10 +150,11 @@ def save_environment(
             ).fetchone()
             reset_health = bool(prev and (prev["base_url"] or "") != base_url)
             updated = connection.execute(
-                """UPDATE environments SET name=?,base_url=?,auth_type=?,variables_json=COALESCE(?,variables_json),
+                """UPDATE environments SET name=?,base_url=?,auth_type=?,env_tier=COALESCE(?,env_tier),
+                   variables_json=COALESCE(?,variables_json),
                    health_json=CASE WHEN ? THEN NULL ELSE health_json END,
                    updated_at=? WHERE id=? AND project_id=?""",
-                (name, base_url, auth_type, json.dumps(variables, ensure_ascii=False) if variables is not None else None,
+                (name, base_url, auth_type, env_tier, json.dumps(variables, ensure_ascii=False) if variables is not None else None,
                  1 if reset_health else 0, rt.now(), environment_id, project_id),
             )
             if not updated.rowcount:

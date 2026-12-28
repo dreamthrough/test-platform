@@ -134,6 +134,7 @@ environments = Table(
     Column("is_active", Integer, nullable=False, server_default="0"),
     Column("variables_json", Text, nullable=False, server_default="[]"),
     Column("health_json", Text, nullable=True),
+    Column("env_tier", Text, nullable=False, server_default="test"),
     Column("updated_at", Text, nullable=True),
 )
 Index(
@@ -531,3 +532,38 @@ data_recipes = Table(
     Column("updated_at", Text, nullable=False),
 )
 Index("data_recipes_by_project", data_recipes.c.project_id, data_recipes.c.kind)
+
+project_docs = Table(
+    "project_docs",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("project_id", Text, nullable=False, server_default="default"),
+    Column("title", Text, nullable=False),
+    Column("doc_type", Text, nullable=False, server_default="prd"),  # prd | business_rule | architecture | api_note | other
+    Column("source_name", Text, nullable=False, server_default=""),
+    Column("content_text", Text, nullable=False, server_default=""),
+    Column("summary", Text, nullable=False, server_default=""),
+    Column("char_count", Integer, nullable=False, server_default="0"),
+    Column("content_sha256", Text, nullable=False, server_default=""),
+    Column("created_by", Text, nullable=True),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+)
+Index("project_docs_by_project", project_docs.c.project_id, project_docs.c.updated_at)
+Index("project_docs_by_hash", project_docs.c.project_id, project_docs.c.content_sha256)
+
+llm_usage = Table(
+    "llm_usage",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("project_id", Text, nullable=False, server_default="default"),
+    Column("model", Text, nullable=False, server_default=""),
+    Column("stage", Text, nullable=False, server_default="chat"),
+    Column("prompt_chars", Integer, nullable=False, server_default="0"),
+    Column("completion_chars", Integer, nullable=False, server_default="0"),
+    Column("est_tokens", Integer, nullable=False, server_default="0"),
+    Column("latency_ms", Integer, nullable=False, server_default="0"),
+    Column("ok", Integer, nullable=False, server_default="1"),
+    Column("created_at", Text, nullable=False),
+)
+Index("llm_usage_by_project", llm_usage.c.project_id, llm_usage.c.created_at)

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowDownToLine, CheckCircle2, ChevronLeft, ChevronRight, ClipboardList, ExternalLink, LoaderCircle, ShieldCheck, Sparkles, Wrench, X } from 'lucide-react'
-import { ExecutionContextCard, HttpExchangeView } from './ReportEvidence'
+import { ExecutionContextCard, FailureClustersBar, HttpExchangeView } from './ReportEvidence'
 import { MethodPill } from './WorkbenchUI'
 import { api, ApiError, jsonBody, withProjectQuery } from './lib/api'
 import { formatDate } from './lib/formatDate'
@@ -214,6 +214,7 @@ export function RunReportDialog({ run, onClose }: { run: RunSummary | RunRecord 
                 <ExecutionContextCard context={report.executionContext} compact />
               </div>
             )}
+            {report && results.length > 0 && <FailureClustersBar results={results} />}
             {summary && !allureReady && <AllureNotice summary={summary} pending={pending} />}
             {(healingMessage || proposals.length > 0) && (
               <section className="healing-panel" aria-label="失败诊断与自愈建议">

@@ -239,6 +239,7 @@ class RecipeDryRunRequest(BaseModel):
     variables: dict[str, str] = Field(default_factory=dict)
     auth: dict[str, Any] | None = None
     secretVariables: dict[str, str] | None = None
+    confirmProd: bool = False
 
 
 @router.post("/api/recipes/{recipe_id}/test")
@@ -266,6 +267,16 @@ def test_recipe_dry_run(
             raise HTTPException(400, f"环境「{env['name']}」未配置 Base URL")
 
         steps = json.loads(row["steps_json"] or "[]")
+        env_tier = (env["env_tier"] if "env_tier" in env.keys() and env["env_tier"] else "test")
+        is_prod_env = env_tier == "prod" or "生产" in (env["name"] or "") or "正式" in (env["name"] or "")
+        has_destructive_step = row["kind"] == "teardown" or any(
+            str(s.get("method") or "").upper() in {"DELETE", "PUT", "PATCH"} for s in steps
+        )
+        if is_prod_env and has_destructive_step and not body.confirmProd:
+            raise HTTPException(
+                403,
+                f"生产环境安全拦截：环境「{env['name']}」禁止直接试跑清理/写操作配方，请切换到测试环境或显式确认 confirmProd=true。",
+            )
         ep_rows = connection.execute("SELECT id, method, path, security_json, spec_id FROM endpoints WHERE project_id=?", (pid,)).fetchall()
         ep_by_route = {(r["method"], r["path"]): r for r in ep_rows}
         ep_by_id = {r["id"]: r for r in ep_rows}

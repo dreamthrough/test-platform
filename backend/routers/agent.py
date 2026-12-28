@@ -580,12 +580,42 @@ def handle_agent_chat(body, auth: AuthContext, request_hash):
 
 
 def project_chat(body, goal, attachment, *, allow_run, project_id: str = "default", config=None):
+    import time as _time
+    from ..services.usage import record_llm_usage
+
     llm = config or body.llm
     memory = active_project_memory(rt)
     scope = str(body.memoryScope) if body.memoryScope else f'project:{project_id}'
     project_memories = [m["text"] for m in memory.list_all(scope)] if not body.memoryScope else None
+
+    def _ask_with_usage(prompt: str) -> str:
+        t0 = _time.perf_counter()
+        try:
+            reply = rt.complete(llm, prompt)
+            record_llm_usage(
+                project_id=project_id,
+                model=getattr(llm, "model", "") or "unknown",
+                stage="agent_chat",
+                prompt_chars=len(prompt),
+                completion_chars=len(reply or ""),
+                latency_ms=int((_time.perf_counter() - t0) * 1000),
+                ok=True,
+            )
+            return reply
+        except Exception:
+            record_llm_usage(
+                project_id=project_id,
+                model=getattr(llm, "model", "") or "unknown",
+                stage="agent_chat",
+                prompt_chars=len(prompt),
+                completion_chars=0,
+                latency_ms=int((_time.perf_counter() - t0) * 1000),
+                ok=False,
+            )
+            raise
+
     return chat_with_project(goal, body.history, attachment, ProjectData(rt.db, run_summary_wire, project_id=project_id),
-                             lambda prompt: rt.complete(llm, prompt), allow_run=allow_run,
+                             _ask_with_usage, allow_run=allow_run,
                              project_memory=memory,
                              memory_scope=scope,
                              project_memories=project_memories,

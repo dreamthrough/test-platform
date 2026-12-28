@@ -231,11 +231,63 @@ def test_phase3_domain_tools_registered_and_callable(tools_client):
         "plan_list",
     }
     assert expected_phase3 <= names
-    assert listed["count"] == 22
+    assert {"project_doc_list", "project_doc_get", "project_doc_save", "case_review", "coverage_gap_scan", "llm_usage_summary", "candidate_score"} <= names
+    assert listed["count"] == 29
 
-    for tool_name in ("dep_graph_get", "flow_list", "recipe_discover_templates", "recipe_list", "dataset_list", "spec_diff_list", "plan_list"):
+    for tool_name in ("dep_graph_get", "flow_list", "recipe_discover_templates", "recipe_list", "dataset_list", "spec_diff_list", "plan_list", "project_doc_list", "case_review", "coverage_gap_scan", "llm_usage_summary"):
         res = tools_client.post(f"/api/agent/tools/{tool_name}/invoke", json={"arguments": {}})
         assert res.status_code == 200, f"{tool_name} failed: {res.text}"
         assert isinstance(res.json()["result"], dict)
+
+
+def test_project_docs_crud_dedup_and_secret_guard(tools_client):
+    prd_text = "# 订单状态机 PRD\n\n- 待支付订单允许取消\n- 仅 STAFF/ADMIN 角色可删除优惠券草稿"
+    created = tools_client.post("/api/project-docs", json={
+        "title": "订单与优惠券 PRD",
+        "docType": "prd",
+        "content": prd_text,
+    })
+    assert created.status_code == 200, created.text
+    doc = created.json()
+    assert doc["deduplicated"] is False
+    doc_id = doc["id"]
+
+    # Duplicate content deduplicates cleanly
+    dup = tools_client.post("/api/project-docs", json={
+        "title": "订单与优惠券 PRD（重复上传）",
+        "docType": "prd",
+        "content": prd_text,
+    })
+    assert dup.status_code == 200
+    assert dup.json()["deduplicated"] is True
+    assert dup.json()["id"] == doc_id
+
+    # Upload markdown file
+    up = tools_client.post(
+        "/api/project-docs/upload",
+        files={"file": ("rules.md", b"# Business Rules\nAll amounts are in cents.", "text/markdown")},
+        data={"docType": "business_rule"},
+    )
+    assert up.status_code == 200, up.text
+    assert up.json()["docType"] == "business_rule"
+
+    # Plaintext secrets are rejected
+    bad = tools_client.post("/api/project-docs", json={
+        "title": "泄露测试",
+        "docType": "other",
+        "content": "管理员密码是 Secret@123456",
+    })
+    assert bad.status_code == 400
+
+    # Tool layer read/write works
+    listed = tools_client.post("/api/agent/tools/project_doc_list/invoke", json={"arguments": {}})
+    assert listed.status_code == 200 and len(listed.json()["result"]["items"]) == 2
+    detail = tools_client.post("/api/agent/tools/project_doc_get/invoke", json={"arguments": {"docId": doc_id}})
+    assert detail.status_code == 200 and "STAFF/ADMIN" in detail.json()["result"]["content"]
+
+    # Delete removes cleanly
+    assert tools_client.delete(f"/api/project-docs/{doc_id}").status_code == 200
+    assert tools_client.get(f"/api/project-docs/{doc_id}").status_code == 404
+
 
 

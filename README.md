@@ -101,7 +101,7 @@ docker compose up -d --build
 
 ## Agent 工具化（Tool Registry / MCP Server / Skills）
 
-平台将核心能力封装为 **22 个标准 Agent Tool**（`backend/agent_tools/`），同时内置 **零依赖 MCP Server（stdio）** 与 **5 个可复用 `SKILL.md` 工作流**，既可供内置测试 Agent 调用，也可直接接入 Claude Code、Codex、Cursor、Antigravity 等外部 Agent。
+平台将核心能力封装为 **29 个标准 Agent Tool**（`backend/agent_tools/`），同时内置 **零依赖 MCP Server（stdio）** 与 **7 个可复用 `SKILL.md` 工作流**，既可供内置测试 Agent 调用，也可直接接入 Claude Code、Codex、Cursor、Antigravity 等外部 Agent。
 
 ### 1. Tool Registry 与 HTTP API
 - **统一导出 4 种 Schema**：`GET /api/agent/tools?format=generic|openai|anthropic|mcp`
@@ -115,6 +115,8 @@ docker compose up -d --build
   - 依赖与业务流：`dep_graph_get`、`flow_list`、`flow_get`
   - 夹具与数据集：`recipe_discover_templates`、`recipe_list`、`dataset_list`
   - 变更与发布门禁：`spec_diff_list`、`spec_diff_get`、`plan_list`
+  - 项目知识文档：`project_doc_list`、`project_doc_get`、`project_doc_save`
+  - 质量门控与用量分析：`case_review`、`coverage_gap_scan`、`candidate_score`、`llm_usage_summary`
 - **内置 Agent 可视化**：`AgentWorkbench` 支持最多 5 步只读工具链调用（折叠展示 `ToolTraceBar`），并将 `case_update` 等写入建议渲染为 **「确认应用 / 跳过」** 卡片；即使离线分析报告，确定性的 `$.data.*` 路径修复也会自动生成一键应用卡片。
 
 ### 2. 接入外部 Agent（MCP Server）
@@ -140,6 +142,8 @@ docker compose up -d --build
 | --- | --- |
 | [`failure-triage-and-heal`](./skills/failure-triage-and-heal/SKILL.md) | 失败报告取证归因与安全修复（严禁篡改预期掩盖 Bug/权限错误） |
 | [`case-design-with-rules`](./skills/case-design-with-rules/SKILL.md) | 按测试规范、记忆与错误码表设计/评审用例 |
+| [`case-quality-and-coverage`](./skills/case-quality-and-coverage/SKILL.md) | 用例静态质量体检、覆盖缺口扫描、失败聚类与候选用例评分门控 |
+| [`document-import-and-knowledge`](./skills/document-import-and-knowledge/SKILL.md) | 导入 PRD、业务规则与架构文档，沉淀为项目上下文知识库 |
 | [`openapi-onboarding`](./skills/openapi-onboarding/SKILL.md) | 文档导入后环境连通性、鉴权方案与前置变量检查 |
 | [`flow-and-fixture-builder`](./skills/flow-and-fixture-builder/SKILL.md) | 依赖图谱分析、业务流变量连线审查与 CRUD 配套夹具推荐 |
 | [`release-regression-gate`](./skills/release-regression-gate/SKILL.md) | 发版前 OpenAPI Diff 影响面评估、门禁与 Go/No-Go 建议 |
@@ -158,7 +162,7 @@ docker compose up -d --build
 │   ├── AgentWorkbench.tsx    # 项目级测试 Agent 对话、工具调用追踪与修改确认卡片
 │   └── RunReportDialog.tsx   # 结构化执行报告与内嵌 Allure 视图
 ├── backend/                  # FastAPI + SQLAlchemy/Alembic + pytest 执行后端
-│   ├── agent_tools/          # 统一 Tool Registry（22 个标准工具，支持 OpenAI/Anthropic/MCP）
+│   ├── agent_tools/          # 统一 Tool Registry（29 个标准工具，支持 OpenAI/Anthropic/MCP）
 │   ├── mcp_server.py         # 零依赖 MCP JSON-RPC 2.0 stdio 服务
 │   ├── routers/              # REST / 流式接口（specs/cases/flows/recipes/runs/plans/ci/tools）
 │   ├── services/             # OpenAPI 解析、依赖图谱、执行准备、Diff、自愈诊断、通知
@@ -167,7 +171,7 @@ docker compose up -d --build
 │   ├── prompts/              # 可自定义的用例生成与测试 Agent 提示词
 │   ├── worker.py             # 独立并发任务执行 Worker
 │   └── scheduler.py          # Cron 定时执行计划调度器
-├── skills/                   # 5 个可复用 SKILL.md 工作流 SOP
+├── skills/                   # 7 个可复用 SKILL.md 工作流 SOP
 ├── deploy/                   # Docker 启动入口脚本
 ├── scripts/                  # SQLite → PostgreSQL 迁移工具
 └── tests/                    # pytest 自动化回归测试套件

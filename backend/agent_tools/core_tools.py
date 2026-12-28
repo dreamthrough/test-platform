@@ -14,6 +14,7 @@ from ..routers.environments import _probe_environment_gateway, _project_health_c
 from ..routers.workspace_state import _memory_to_rule, load_project_spec_rules
 from ..runtime import rt
 from ..services.openapi import decode_endpoint, documented_error_scenarios, security_schemes_from_document
+from ..services.quality import build_run_receipt, cluster_run_failures
 from .registry import ToolContext, ToolError, register_tool
 
 
@@ -351,6 +352,8 @@ def _run_get(args: RunGetArgs, ctx: ToolContext) -> dict[str, Any]:
         "startedAt": row["started_at"],
         "finishedAt": row["finished_at"],
         "executionContext": json.loads(row["context_json"]) if ("context_json" in row.keys() and row["context_json"]) else None,
+        "receipt": build_run_receipt(raw_results, case_total=row["case_total"] or 0),
+        "failureClusters": cluster_run_failures(raw_results),
         "results": diagnosed,
     }
 

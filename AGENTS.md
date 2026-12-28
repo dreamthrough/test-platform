@@ -14,13 +14,13 @@ AI-driven OpenAPI / Swagger API testing workbench with:
 
 - `backend/main.py` — FastAPI app entrypoint, lifespan hooks, router assembly.
 - `backend/routers/` — HTTP & streaming endpoints (`specs`, `cases`, `flows`, `recipes`, `runs`, `environments`, `plans`, `agent`, `tools`, `workspace_state`, `projects`, `ci`, etc.).
-- `backend/services/` — Domain logic (`openapi`, `dependencies`, `execution`, `allure`, `spec_diff`, `healing`, `secrets`, `plans`, `notifier`).
+- `backend/services/` — Domain logic (`openapi`, `dependencies`, `execution`, `allure`, `spec_diff`, `healing`, `secrets`, `plans`, `notifier`, `quality`, `usage`).
 - `backend/db/` — SQLAlchemy models (`models.py`), connection/schema helpers (`engine.py`), and Alembic migrations (`migrations/versions/`).
 - `backend/prompts/` — Runtime system prompts for test case generation (`create_testcase.md`) and the project test agent (`project_agent.md`).
 - `backend/pytest_harness/` — `pytest` runner, assertion engine, variable substitution, and redacted diagnostics.
-- `backend/agent_tools/` — Unified Agent Tool Registry (`registry.py`, `core_tools.py`, `domain_tools.py`) registering 22 tools with Pydantic schemas, risk tiers (`read`/`write`/`execute`/`destructive`), confirmation guards, RBAC, and recursive redaction; exports `generic` / `openai` / `anthropic` / `mcp` schemas.
+- `backend/agent_tools/` — Unified Agent Tool Registry (`registry.py`, `core_tools.py`, `domain_tools.py`) registering 29 tools with Pydantic schemas, risk tiers (`read`/`write`/`execute`/`destructive`), confirmation guards, RBAC, and recursive redaction; exports `generic` / `openai` / `anthropic` / `mcp` schemas.
 - `backend/mcp_server.py` — Zero-dependency MCP JSON-RPC 2.0 server over stdio (`python -m backend.mcp_server --project default [--allow-write] [--allow-execute] [--auto-confirm]`).
-- `skills/` — 5 reusable `SKILL.md` workflow SOPs (`failure-triage-and-heal`, `case-design-with-rules`, `openapi-onboarding`, `flow-and-fixture-builder`, `release-regression-gate`).
+- `skills/` — 7 reusable `SKILL.md` workflow SOPs (`failure-triage-and-heal`, `case-design-with-rules`, `case-quality-and-coverage`, `document-import-and-knowledge`, `openapi-onboarding`, `flow-and-fixture-builder`, `release-regression-gate`).
 - `src/` — React pages & components (`InterfacesPage`, `CasesPage`, `FlowsPage`, `DatasetsPage`, `EnvironmentPage`, `AgentWorkbench`, `RunReportDialog`, `WorkspaceModals`).
 - `tests/` — `pytest` test suite (`tests/test_agent_tools.py` covers registry exports, confirmation guards, tool loop, offline fix proposals, Phase 3 tools, and MCP handlers).
 

@@ -629,6 +629,15 @@ def chat_with_project(
     }
     if project_memories:
         instruction['projectMemories'] = [str(m)[:500] for m in project_memories[:20] if str(m).strip()]
+    try:
+        from .routers.docs import load_project_docs_summary
+        from .runtime import rt as _rt
+        with _rt.db() as _conn:
+            doc_summaries = load_project_docs_summary(_conn, project_id)
+        if doc_summaries:
+            instruction['projectDocs'] = doc_summaries
+    except Exception:
+        pass
     if not allow_run:
         instruction['actions'].pop('propose_run')
     if intent:

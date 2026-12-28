@@ -57,3 +57,18 @@ def invoke_agent_tool(
     except ToolError as exc:
         raise HTTPException(exc.status_code, {"code": exc.code, "message": exc.message}) from None
     return {"tool": tool_name, "risk": spec.risk, "result": result}
+
+
+@router.get("/api/analytics/llm-usage")
+def get_llm_usage_analytics(
+    limit: int = 200,
+    auth: AuthContext = require_project("viewer", token_scope="read"),
+):
+    """Return project-scoped LLM call counts, estimated tokens, latency, and success rate."""
+    from ..runtime import rt
+    from ..services.usage import summarize_llm_usage
+
+    capped = max(1, min(1000, limit))
+    with rt.db() as conn:
+        return summarize_llm_usage(conn, auth.project_id, limit=capped)
+

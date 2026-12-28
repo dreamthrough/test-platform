@@ -116,18 +116,97 @@ const AUTH_VAR_STATUS_LABEL: Record<SpecAuthVarInfo['status'], string> = {
   missing: '缺失（将自动补齐）',
 }
 
+type ProjectDocItem = {
+  id: string
+  title: string
+  docType: 'prd' | 'business_rule' | 'architecture' | 'api_note' | 'other'
+  sourceName: string
+  summary: string
+  charCount: number
+  updatedAt: string
+}
+
+const DOC_TYPE_LABELS: Record<ProjectDocItem['docType'], string> = {
+  prd: 'PRD 需求文档',
+  business_rule: '业务规则',
+  architecture: '架构说明',
+  api_note: '接口补充说明',
+  other: '其他文档',
+}
+
 export function ImportModal({ projectName = '默认项目', onClose, onDone }: {
   projectName?: string
   onClose: () => void
   onDone: (message: string) => Promise<void>
 }) {
-  const [tab, setTab] = useState<'file' | 'url'>('file')
+  const [tab, setTab] = useState<'file' | 'url' | 'prd'>('file')
   const [url, setUrl] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState<SpecImportPreview | null>(null)
   const [syncEnvAuth, setSyncEnvAuth] = useState(true)
+  const [docTitle, setDocTitle] = useState('')
+  const [docType, setDocType] = useState<ProjectDocItem['docType']>('prd')
+  const [docFile, setDocFile] = useState<File | null>(null)
+  const [docText, setDocText] = useState('')
+  const [projectDocs, setProjectDocs] = useState<ProjectDocItem[]>([])
+  const [docMessage, setDocMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+
+  const loadProjectDocs = useCallback(async () => {
+    try {
+      const res = await api<{ items: ProjectDocItem[] }>('/project-docs')
+      setProjectDocs(res.items || [])
+    } catch {
+      // Ignore transient errors inside modal
+    }
+  }, [])
+
+  useEffect(() => {
+    if (tab === 'prd') void loadProjectDocs()
+  }, [tab, loadProjectDocs])
+
+  const submitProjectDoc = async () => {
+    setBusy(true); setError(''); setDocMessage('')
+    try {
+      let saved: ProjectDocItem & { deduplicated?: boolean }
+      if (docFile) {
+        const form = new FormData()
+        form.append('file', docFile)
+        form.append('title', docTitle.trim())
+        form.append('docType', docType)
+        saved = await api<ProjectDocItem & { deduplicated?: boolean }>('/project-docs/upload', { method: 'POST', body: form })
+      } else {
+        if (!docTitle.trim() || !docText.trim()) throw new Error('请填写文档标题与内容，或上传 Markdown/TXT 文件')
+        saved = await api<ProjectDocItem & { deduplicated?: boolean }>('/project-docs', jsonBody({
+          title: docTitle.trim(),
+          docType,
+          content: docText.trim(),
+        }))
+      }
+      setDocTitle('')
+      setDocFile(null)
+      setDocText('')
+      setDocMessage(saved.deduplicated ? `已去重更新项目文档「${saved.title}」` : `已导入项目文档「${saved.title}」，测试 Agent 与后续分析可自动引用。`)
+      await loadProjectDocs()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '导入项目文档失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const removeProjectDoc = async (id: string) => {
+    setBusy(true); setError('')
+    try {
+      await api(`/project-docs/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      await loadProjectDocs()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '删除文档失败')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const runPreview = async () => {
     setBusy(true); setError('')
@@ -192,23 +271,72 @@ export function ImportModal({ projectName = '默认项目', onClose, onDone }: {
     <div className="dlg__mask" onClick={busy ? undefined : onClose} />
     <section className="dlg__panel" role="dialog" aria-modal="true" aria-labelledby="import-title">
       <div className="dlg__head">
-        <h2 className="dlg__title" id="import-title">{preview ? '二次确认导入接口文档' : '导入接口文档'}</h2>
+        <h2 className="dlg__title" id="import-title">{preview ? '二次确认导入接口文档' : tab === 'prd' ? '导入 PRD / 项目文档' : '导入接口文档'}</h2>
         <button className="dlg__close" aria-label="关闭" onClick={onClose} disabled={busy}><Icon name="x" /></button>
       </div>
       <div className="dlg__body">
         {!preview ? <>
-          <p className="dlg__lead">当前目标项目：<strong>{projectName}</strong>。解析后将展示项目与去重核对清单，二次确认后再写入。</p>
-          <div className="tabs" role="tablist">{(['file', 'url'] as const).map((key) => <button key={key} className={'tab' + (tab === key ? ' is-active' : '')} role="tab" aria-selected={tab === key} onClick={() => { setTab(key); setError('') }}>{key === 'file' ? '本地文件' : '在线地址'}</button>)}</div>
+          <p className="dlg__lead">当前目标项目：<strong>{projectName}</strong>。{tab === 'prd' ? '导入 PRD、业务规则或架构说明，帮助测试 Agent 更准确地理解项目上下文。' : '解析后将展示项目与去重核对清单，二次确认后再写入。'}</p>
+          <div className="tabs" role="tablist">
+            {([['file', '本地接口文档'], ['url', '在线接口地址'], ['prd', 'PRD / 项目文档']] as const).map(([key, label]) => (
+              <button key={key} className={'tab' + (tab === key ? ' is-active' : '')} role="tab" aria-selected={tab === key} onClick={() => { setTab(key); setError(''); setDocMessage('') }}>
+                {label}
+              </button>
+            ))}
+          </div>
           {tab === 'file' ? <><label className="dropzone" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); setFile(e.dataTransfer.files[0] || null) }}>
             <span className="dropzone__icon"><Icon name="upload" /></span><span className="dropzone__acts"><span className="pick">选择文件<input type="file" accept=".json,.yaml,.yml,application/json,text/yaml" onChange={(e) => setFile(e.target.files?.[0] || null)} /></span></span>
             <span className="dropzone__hint">{file ? file.name + ' · ' + (file.size / 1024).toFixed(1) + ' KB' : 'JSON、YAML'}</span>
-          </label><p className="dlg__tip">支持 OpenAPI 3.x 和 Swagger 2.0 单文件文档，最大 5 MB。</p></> : <>
+          </label><p className="dlg__tip">支持 OpenAPI 3.x 和 Swagger 2.0 单文件文档，最大 5 MB。</p></> : tab === 'url' ? <>
             <div className="url-box"><input aria-label="文档地址" type="url" placeholder="粘贴在线文档地址（Swagger UI、OpenAPI 等）" value={url} onChange={(e) => setUrl(e.target.value)} /></div>
-            <p className="dlg__tip">可粘贴 Swagger UI 页面地址，或直接输入 JSON / YAML 文档地址。</p></>}
+            <p className="dlg__tip">可粘贴 Swagger UI 页面地址，或直接输入 JSON / YAML 文档地址。</p></> : <div className="stack-3">
+            <div className="form-grid two">
+              <label className="form-field">文档类型
+                <select value={docType} onChange={(e) => setDocType(e.target.value as ProjectDocItem['docType'])}>
+                  {Object.entries(DOC_TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select>
+              </label>
+              <label className="form-field">文档标题（上传文件时可选）
+                <input value={docTitle} onChange={(e) => setDocTitle(e.target.value)} placeholder="例如：订单状态机与风控 PRD" />
+              </label>
+            </div>
+            <label className="dropzone" style={{ minHeight: 74, padding: '10px 12px' }} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); setDocFile(e.dataTransfer.files[0] || null) }}>
+              <span className="dropzone__acts"><span className="pick">上传文本文件<input type="file" accept=".md,.markdown,.txt,.yaml,.yml,.json,.csv" onChange={(e) => setDocFile(e.target.files?.[0] || null)} /></span></span>
+              <span className="dropzone__hint">{docFile ? `${docFile.name} · ${(docFile.size / 1024).toFixed(1)} KB` : '支持 Markdown / TXT / YAML / JSON / CSV（≤512 KB，自动拦截明文密钥）'}</span>
+            </label>
+            {!docFile && (
+              <label className="form-field">或直接粘贴文档内容
+                <textarea
+                  rows={5}
+                  value={docText}
+                  onChange={(e) => setDocText(e.target.value)}
+                  placeholder="粘贴 PRD 需求说明、状态流转规则、字段业务约束、角色权限矩阵等（请勿包含真实密码或 Token）…"
+                />
+              </label>
+            )}
+            {docMessage && <div className="small" style={{ color: '#1f6b53', fontWeight: 600 }}>{docMessage}</div>}
+            {projectDocs.length > 0 && (
+              <div className="import-confirm-list">
+                <div className="import-confirm-list-head">当前项目已导入文档（{projectDocs.length}）</div>
+                <ul>
+                  {projectDocs.map((d) => (
+                    <li key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <em className="import-ep-badge is-new">{DOC_TYPE_LABELS[d.docType] || d.docType}</em>
+                      <strong style={{ fontSize: 12.5 }}>{d.title}</strong>
+                      <span className="import-ep-summary" style={{ flex: 1 }}>{d.summary}</span>
+                      <button type="button" className="btn--link small" disabled={busy} onClick={() => void removeProjectDoc(d.id)}>删除</button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>}
           {error && <div role="alert" className="readout is-error">{error}</div>}
-          <div className="fold"><button className="fold__btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><Icon name="chevron-down" />导入说明</button>
-            {expanded && <div className="fold__box">完整记录接口描述、参数约束、请求体示例、响应错误码表与原始文档定义；同项目重复文档与同名文档同路径接口会自动去重并迁移已有用例引用。</div>}
-          </div>
+          {tab !== 'prd' && (
+            <div className="fold"><button className="fold__btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><Icon name="chevron-down" />导入说明</button>
+              {expanded && <div className="fold__box">完整记录接口描述、参数约束、请求体示例、响应错误码表与原始文档定义；同项目重复文档与同名文档同路径接口会自动去重并迁移已有用例引用。</div>}
+            </div>
+          )}
         </> : <div className="import-confirm">
           <div className="import-confirm-project" role="status">
             <strong>请确认目标项目：您正在导入到「{targetProjectName}」</strong>
@@ -313,6 +441,12 @@ export function ImportModal({ projectName = '默认项目', onClose, onDone }: {
           <button className="btn btn--lg" onClick={() => { setPreview(null); setError('') }} disabled={busy}>返回修改</button>
           <button className="btn btn--lg btn--cta" disabled={busy} onClick={confirmImport}>
             {busy ? '正在导入…' : `确认导入到「${targetProjectName}」`}
+            <Icon name="chevron-right" />
+          </button>
+        </> : tab === 'prd' ? <>
+          <button className="btn btn--lg" onClick={onClose} disabled={busy}>关闭</button>
+          <button className="btn btn--lg btn--cta" disabled={busy || (!docFile && (!docTitle.trim() || !docText.trim()))} onClick={() => void submitProjectDoc()}>
+            {busy ? '正在导入…' : '导入项目文档'}
             <Icon name="chevron-right" />
           </button>
         </> : <>
