@@ -143,6 +143,7 @@ from .routers import providers as providers_router  # noqa: E402
 from .routers import recipes as recipes_router  # noqa: E402
 from .routers import runs as runs_router  # noqa: E402
 from .routers import specs as specs_router  # noqa: E402
+from .routers import tools as tools_router  # noqa: E402
 from .routers import workspace_state as workspace_state_router  # noqa: E402
 from .routers.agent import execute_agent_task, finalize_case_drafts, promote_passed_case_drafts  # noqa: E402
 from .security import ensure_bootstrap_data  # noqa: E402
@@ -216,6 +217,7 @@ app.include_router(healing_router.router)
 app.include_router(plans_router.router)
 app.include_router(ci_router.router)
 app.include_router(agent_router.router)
+app.include_router(tools_router.router)
 
 init_db()
 

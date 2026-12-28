@@ -263,3 +263,111 @@
 .task-retry .agent-run-heading { flex-wrap: wrap; }
 .task-review { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
 .task-review input { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
+
+.agent-tool-trace {
+  margin-bottom: 8px;
+  border: 1px solid #d9e6e2;
+  border-radius: 6px;
+  background: #f6faf9;
+  font-size: 12px;
+  color: #466560;
+}
+.agent-tool-trace summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 500;
+}
+.agent-tool-trace summary::-webkit-details-marker { display: none; }
+.agent-tool-trace ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 9px 7px;
+  display: grid;
+  gap: 4px;
+}
+.agent-tool-trace li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed #e3eeea;
+}
+.agent-tool-trace li.is-err { color: #a93c3c; }
+.agent-tool-trace code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #e6f2ee;
+  color: #26594e;
+  font-size: 11px;
+}
+
+.agent-pending-tools {
+  margin-top: 10px;
+  display: grid;
+  gap: 8px;
+}
+.agent-tool-proposal {
+  border: 1px solid #bdd8cf;
+  border-radius: 8px;
+  background: #f8fcfb;
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+}
+.agent-tool-proposal.is-applied {
+  border-color: #9ad2bf;
+  background: #eef9f4;
+}
+.agent-tool-proposal.is-skipped {
+  opacity: 0.65;
+}
+.agent-tool-proposal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.agent-tool-proposal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #22544a;
+}
+.agent-tool-proposal-head small { color: #67807c; font-size: 12px; }
+.agent-tool-proposal-reason { margin: 0; font-size: 12.5px; color: #364e4d; line-height: 1.5; }
+.agent-tool-proposal-args summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: #4f736c;
+}
+.agent-tool-proposal-args pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  border: 1px solid #dce8e4;
+  border-radius: 5px;
+  background: #fff;
+  font-size: 11.5px;
+  max-height: 180px;
+  overflow: auto;
+}
+.agent-tool-proposal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+.agent-tool-proposal-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1f6b53;
+}

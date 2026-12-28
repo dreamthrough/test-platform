@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Frame } from './reference/Layout'
 import { AgentDrawer, AgentEntry, AgentWelcome } from './AgentDock'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, ArrowRight, BookmarkPlus, BookMarked, Check, CheckCircle2, Clock3, LoaderCircle, Paperclip, Plug, Sparkles, Trash2 } from 'lucide-react'
+import { AlertCircle, ArrowRight, BookmarkPlus, BookMarked, Check, CheckCircle2, Clock3, LoaderCircle, Paperclip, Plug, Sparkles, Trash2, Wrench } from 'lucide-react'
 import { clearReceipt, openTaskId, pendingReceipt, rememberTask, startSubmission } from './lib/agentSubmission'
 import { api, ApiError, jsonBody } from './lib/api'
 import { connectionLabel, readAiConnection } from './lib/ai'
@@ -11,12 +11,12 @@ import { TaskPanel, TaskHistory } from './AgentTasks'
 import { formatDate } from './lib/formatDate'
 import { isRunPending, runStatusText } from './lib/reports'
 import { PreflightIssueList } from './WorkbenchUI'
-import type { AgentExecution, AgentTurn, ProjectMemoryItem, RunSummary, TestCase, TestEnvironment, TestSuite } from './types'
+import type { AgentExecution, AgentPendingToolCall, AgentToolTraceItem, AgentTurn, ProjectMemoryItem, RunSummary, TestCase, TestEnvironment, TestSuite } from './types'
 import './agent-workbench.css'
 
 const MAX_GOAL = 2000
 
-type Reply = Pick<AgentTurn, 'answer' | 'reportIds' | 'memorySuggestion' | 'taskId' | 'caseCreation'>
+type Reply = Pick<AgentTurn, 'answer' | 'reportIds' | 'memorySuggestion' | 'toolTrace' | 'pendingToolCalls' | 'taskId' | 'caseCreation'>
 type RunProps = {
   cases: TestCase[]; suites: TestSuite[]; environments: TestEnvironment[]; running: boolean
   onManageEnvironments: () => void
@@ -43,6 +43,7 @@ export function AgentWorkbench({ entry, fullPage, location, analyzeReportId, onC
   const [memoryError, setMemoryError] = useState('')
   const [memoryDraft, setMemoryDraft] = useState('')
   const [savedSuggestions, setSavedSuggestions] = useState<Record<string, boolean>>({})
+  const [toolCallStates, setToolCallStates] = useState<Record<string, 'applied' | 'skipped' | 'applying' | string>>({})
   const [taskRuns, setTaskRuns] = useState<Record<string, string>>({})
   const submission = useRef(pendingReceipt())
   const [recovering, setRecovering] = useState(!!submission.current)
@@ -215,7 +216,7 @@ export function AgentWorkbench({ entry, fullPage, location, analyzeReportId, onC
       submittedInput.current = isAuto ? null : { prompt, file: upload.item }
       submission.current = await startSubmission([prompt, usedAttachment, input.environmentId], submission.current)
       if (controller.signal.aborted) return
-      const { answer, reportIds, memorySuggestion, taskId: nextId, caseCreation } = await api<Reply>('/ai/chat', {
+      const { answer, reportIds, memorySuggestion, toolTrace, pendingToolCalls, taskId: nextId, caseCreation } = await api<Reply>('/ai/chat', {
         ...jsonBody({ ...input, llm: readAiConnection(), requestId: submission.current.requestId }),
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]),
       })
@@ -227,7 +228,7 @@ export function AgentWorkbench({ entry, fullPage, location, analyzeReportId, onC
       clearReceipt()
       setRecovering(false)
       onTurn({ id: crypto.randomUUID(), prompt: displayedPrompt, attachment: usedAttachment?.name, answer, reportIds,
-        memorySuggestion, taskId: nextId, caseCreation })
+        memorySuggestion, toolTrace, pendingToolCalls, taskId: nextId, caseCreation })
       setTaskId(nextId)
       setHistoryOpen(false)
       if (caseCreation) void onDataChanged()
@@ -318,7 +319,39 @@ export function AgentWorkbench({ entry, fullPage, location, analyzeReportId, onC
         <div className="agent-assistant">
           <span className="agent-assistant-mark" aria-label="Agent"><Sparkles size={16} aria-hidden="true" /></span>
           <div className="agent-reply">
+            {turn.toolTrace && turn.toolTrace.length > 0 && <ToolTraceBar items={turn.toolTrace} />}
             <AgentAnswer answer={turn.answer} reportIds={turn.reportIds} />
+            {turn.pendingToolCalls && turn.pendingToolCalls.length > 0 && (
+              <div className="agent-pending-tools">
+                {turn.pendingToolCalls.map((call) => {
+                  const key = `${turn.id}:${call.id}`
+                  const st = toolCallStates[key]
+                  const applyTool = async () => {
+                    setToolCallStates((prev) => ({ ...prev, [key]: 'applying' }))
+                    try {
+                      await api(`/agent/tools/${encodeURIComponent(call.tool)}/invoke`, jsonBody({
+                        arguments: call.arguments,
+                        confirm: true,
+                      }))
+                      setToolCallStates((prev) => ({ ...prev, [key]: 'applied' }))
+                      await onDataChanged()
+                    } catch (reason) {
+                      const msg = reason instanceof Error ? reason.message : '应用修改失败'
+                      setToolCallStates((prev) => ({ ...prev, [key]: msg }))
+                    }
+                  }
+                  return (
+                    <PendingToolCallCard
+                      key={call.id}
+                      call={call}
+                      state={st}
+                      onApply={() => void applyTool()}
+                      onSkip={() => setToolCallStates((prev) => ({ ...prev, [key]: 'skipped' }))}
+                    />
+                  )
+                })}
+              </div>
+            )}
             {turn.memorySuggestion && <div className="agent-memory-suggest">
               <div className="agent-memory-suggest-body">
                 <small>可沉淀为项目记忆：</small>
@@ -473,6 +506,70 @@ function ExecutionResult({ execution, onRetry, onManageEnvironments }: {
     {failure && <p className="agent-execution-failure"><b>首个失败：</b>{failure.name}{failure.detail && <span>{failure.detail}</span>}</p>}
     {loadFailed && <button className="button-secondary" type="button" onClick={onRetry}>刷新状态</button>}
   </section>
+}
+
+function ToolTraceBar({ items }: { items: AgentToolTraceItem[] }) {
+  return (
+    <details className="agent-tool-trace">
+      <summary>
+        <Wrench size={12} aria-hidden="true" />
+        <span>已调用 {items.length} 个工具（{Array.from(new Set(items.map((i) => i.tool))).join('、')}）</span>
+      </summary>
+      <ul>
+        {items.map((item, idx) => (
+          <li key={`${item.tool}-${idx}`} className={item.ok ? 'is-ok' : 'is-err'}>
+            <code className="mono">{item.tool}</code>
+            <span>{item.summary}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  )
+}
+
+function PendingToolCallCard({ call, state, onApply, onSkip }: {
+  call: AgentPendingToolCall
+  state?: string
+  onApply: () => void
+  onSkip: () => void
+}) {
+  const isApplied = state === 'applied'
+  const isSkipped = state === 'skipped'
+  const isApplying = state === 'applying'
+  const errorMsg = state && !isApplied && !isSkipped && !isApplying ? state : ''
+  return (
+    <div className={`agent-tool-proposal${isApplied ? ' is-applied' : isSkipped ? ' is-skipped' : ''}`}>
+      <div className="agent-tool-proposal-head">
+        <span className="agent-tool-proposal-title">
+          <Wrench size={13} aria-hidden="true" />
+          <strong>待确认工具操作 · <code className="mono">{call.tool}</code></strong>
+        </span>
+        {call.changedFields && call.changedFields.length > 0 && (
+          <small>变更字段：{call.changedFields.join('、')}</small>
+        )}
+      </div>
+      <p className="agent-tool-proposal-reason">{call.reason}</p>
+      <details className="agent-tool-proposal-args">
+        <summary>查看参数 JSON</summary>
+        <pre className="mono">{JSON.stringify(call.arguments, null, 2)}</pre>
+      </details>
+      {errorMsg && <p className="agent-notice form-error" role="alert">{errorMsg}</p>}
+      <div className="agent-tool-proposal-actions">
+        {isApplied ? (
+          <span className="agent-tool-proposal-done"><CheckCircle2 size={13} aria-hidden="true" />已应用修改并刷新用例库</span>
+        ) : isSkipped ? (
+          <span className="xs muted">已跳过</span>
+        ) : (
+          <>
+            <button type="button" className="button-quiet" disabled={isApplying} onClick={onSkip}>跳过</button>
+            <button type="button" className="button-primary" disabled={isApplying} onClick={onApply}>
+              {isApplying ? '正在应用…' : '确认应用'}
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  )
 }
 
 function UserMessage({ text, attachment }: { text: string; attachment?: string }) {

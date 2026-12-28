@@ -18,6 +18,9 @@ AI-driven OpenAPI / Swagger API testing workbench with:
 - `backend/db/` — SQLAlchemy models (`models.py`), connection/schema helpers (`engine.py`), and Alembic migrations (`migrations/versions/`).
 - `backend/prompts/` — Runtime system prompts for test case generation (`create_testcase.md`) and the project test agent (`project_agent.md`).
 - `backend/pytest_harness/` — `pytest` runner, assertion engine, variable substitution, and redacted diagnostics.
+- `backend/agent_tools/` — Unified Agent Tool Registry (`registry.py`, `core_tools.py`) exporting generic / OpenAI / Anthropic / MCP schemas with RBAC and redaction guards.
+- `backend/mcp_server.py` — Zero-dependency MCP JSON-RPC 2.0 server over stdio (`python -m backend.mcp_server --project default`).
+- `skills/` — Reusable `SKILL.md` workflow SOPs (`failure-triage-and-heal`, `case-design-with-rules`, `openapi-onboarding`).
 - `src/` — React pages & components (`InterfacesPage`, `CasesPage`, `FlowsPage`, `DatasetsPage`, `EnvironmentPage`, `AgentWorkbench`, `RunReportDialog`, `WorkspaceModals`).
 - `tests/` — `pytest` test suite.
 

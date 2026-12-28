@@ -71,7 +71,7 @@ def _diagnose_failed_assertion(assertion: dict, preview: dict) -> dict:
 
 
 PROJECT_PROMPT_PATH = Path(__file__).with_name('prompts') / 'project_agent.md'
-MAX_PROJECT_LOOKUPS = 2
+MAX_PROJECT_LOOKUPS = 5
 
 
 def load_project_prompt() -> str:
@@ -90,7 +90,7 @@ class AgentMessage(BaseModel):
 
 
 class ModelAction(BaseModel):
-    type: Literal['reply', 'lookup', 'propose_run', 'search_memory', 'manage_memory']
+    type: Literal['reply', 'lookup', 'propose_run', 'search_memory', 'manage_memory', 'call_tool', 'propose_tool']
     text: str = Field(default='', max_length=6000)
     collection: Literal['cases', 'suites', 'flows', 'endpoints', 'environments', 'reports'] | None = None
     query: str = Field(default='', max_length=200)
@@ -98,6 +98,9 @@ class ModelAction(BaseModel):
     environmentRefs: list[str] = Field(default_factory=list, max_length=100)
     memoryOperation: Literal['create', 'delete'] | None = None
     memoryId: str | None = Field(default=None, max_length=36)
+    toolName: str = Field(default='', max_length=80)
+    toolArgs: dict = Field(default_factory=dict)
+    reason: str = Field(default='', max_length=400)
 
 
 LEADING_REASONING = re.compile(r'^(?:<think>.*?</think>\s*)+', re.IGNORECASE | re.DOTALL)
@@ -165,7 +168,7 @@ def read_or_recover_action(content, instruction, ask, *, allow_lookup):
         action = read_model_action(content)
         if action.type == 'propose_run' and action.type not in instruction['actions']:
             return ModelAction(type='reply', text='本轮仅查询或规划，未创建用例，也未发起测试。请补充需要查看的内容。')
-        if action.type in instruction['actions'] and (allow_lookup or action.type not in ('lookup', 'search_memory')):
+        if action.type in instruction['actions'] and (allow_lookup or action.type not in ('lookup', 'search_memory', 'call_tool')):
             return action
     except ValueError:
         pass
@@ -445,6 +448,7 @@ def offline_report_analysis(connection, project_id: str, goal: str, *, project_m
 
     suggestions: list[str] = []
     memory_candidates: list[str] = []
+    offline_pending_tools: list[dict] = []
     lines.append('\n**失败原因定位：**')
     for idx, item in enumerate(failures[:8], 1):
         name = item.get('name') or item.get('path') or f'用例 {idx}'
@@ -474,6 +478,8 @@ def offline_report_analysis(connection, project_id: str, goal: str, *, project_m
                 reasons.append(f'字段校验失败：{formatted_fe}')
         preview = item.get('responsePreview') if isinstance(item.get('responsePreview'), dict) else {}
         req_body = (item.get('requestDetails') or {}).get('body') if isinstance(item.get('requestDetails'), dict) else None
+        case_id_for_item = str(item.get('id') or '').strip()
+        assertion_fixes: dict[str, str] = {}
         for assertion in item.get('assertionResults') or []:
             if not isinstance(assertion, dict) or assertion.get('passed'):
                 continue
@@ -492,6 +498,7 @@ def offline_report_analysis(connection, project_id: str, goal: str, *, project_m
                     f'接口 {method} {path} 响应业务字段位于 $.data.* 下（如 {cand_path}），非根路径 {target}，编写 JSONPath 断言时应使用 $.data.<字段名>。',
                 )
                 if diag.get('candidatePassed'):
+                    assertion_fixes[target] = cand_path
                     suggestions.append(
                         f'用例「{name}」中的断言路径 `{target}` 在响应顶层不存在；实际字段位于 `{cand_path}`（值为 `{cand_actual}`，已满足当前断言规则），仅需将断言路径改为 `{cand_path}`。'
                     )
@@ -500,6 +507,36 @@ def offline_report_analysis(connection, project_id: str, goal: str, *, project_m
                     suggestions.append(
                         f'用例「{name}」中的断言 `{target}` 同时存在路径与值两处问题：字段位于 `{cand_path}`，且实际返回值为 `{cand_actual}`{req_hint}，与预期 `{diag.get("expected")}` 不符；需将断言路径改为 `{cand_path}`，并同步修改请求体参数或断言预期值。'
                     )
+        if assertion_fixes and case_id_for_item:
+            case_row = connection.execute(
+                'SELECT assertions_json FROM cases WHERE id=? AND project_id=?',
+                (case_id_for_item, project_id),
+            ).fetchone()
+            if case_row:
+                orig_assertions = json.loads(case_row['assertions_json'] or '[]')
+                patched_assertions = []
+                changed_pairs = []
+                for a in orig_assertions:
+                    if isinstance(a, dict) and a.get('type') == 'jsonpath':
+                        cur_target = str(a.get('target') or a.get('path') or '')
+                        if cur_target in assertion_fixes:
+                            new_target = assertion_fixes[cur_target]
+                            patched_assertions.append({**{k: v for k, v in a.items() if k != 'path'}, 'target': new_target})
+                            changed_pairs.append(f'{cur_target} → {new_target}')
+                            continue
+                    patched_assertions.append(a)
+                if changed_pairs:
+                    offline_pending_tools.append({
+                        'id': f'fix-{case_id_for_item}',
+                        'tool': 'case_update',
+                        'risk': 'write',
+                        'reason': f'修正用例「{name}」响应包裹断言路径：' + '、'.join(changed_pairs),
+                        'arguments': {
+                            'caseId': case_id_for_item,
+                            'assertions': patched_assertions,
+                        },
+                        'changedFields': ['assertions'],
+                    })
         if not reasons:
             steps = [s for s in (item.get('steps') or []) if isinstance(s, dict) and s.get('outcome') in ('failed', 'error')]
             if steps:
@@ -530,6 +567,8 @@ def offline_report_analysis(connection, project_id: str, goal: str, *, project_m
     reply: dict = {'answer': '\n'.join(lines), 'reportIds': [run_id]}
     if memory_candidates:
         reply['memorySuggestion'] = memory_candidates[0][:300]
+    if offline_pending_tools:
+        reply['pendingToolCalls'] = offline_pending_tools
     return reply
 
 
@@ -545,8 +584,27 @@ def _derive_memory_suggestion(answer: str, report_ids: list[str]) -> str | None:
     return None
 
 
-def chat_with_project(message, history, attachment, project, ask, *, project_memory, memory_scope='local-api', allow_run=False, project_memories: list[str] | None = None):
+def chat_with_project(
+    message,
+    history,
+    attachment,
+    project,
+    ask,
+    *,
+    project_memory,
+    memory_scope='local-api',
+    allow_run=False,
+    project_memories: list[str] | None = None,
+    project_id: str = 'default',
+    user_id: str = 'agent',
+):
+    from .agent_tools import ToolContext, ToolError, export_tools, get_tool, invoke_tool
+
     intent = memory_intent(message)
+    read_tools = export_tools('generic', risk='read')
+    write_tools = [t for t in export_tools('generic', risk='write') if t['name'] == 'case_update']
+    tool_trace: list[dict] = []
+    pending_tool_calls: list[dict] = []
     instruction = {
         'instructions': load_project_prompt(),
         'actions': {
@@ -555,11 +613,18 @@ def chat_with_project(message, history, attachment, project, ask, *, project_mem
             'propose_run': {'type': 'propose_run', 'text': '说明候选或请用户手动选择',
                             'assetRefs': ['项目数据提供的用例或套件 ref'], 'environmentRefs': ['项目数据提供的环境 id']},
             'search_memory': {'type': 'search_memory', 'query': '简短关键词；空字符串列出最近的记忆'},
+            'call_tool': {'type': 'call_tool', 'toolName': '只读工具名（见 availableTools）', 'toolArgs': {}},
+            'propose_tool': {'type': 'propose_tool', 'toolName': 'case_update', 'toolArgs': {}, 'reason': '说明修改原因与影响', 'text': '向用户解释分析结论与待确认修改'},
+        },
+        'availableTools': {
+            'read': [{'name': t['name'], 'description': t['description'], 'parameters': t['parameters']} for t in read_tools],
+            'confirmWrite': [{'name': t['name'], 'description': t['description'], 'parameters': t['parameters']} for t in write_tools],
         },
         'currentProject': project.snapshot(),
         'history': [item.model_dump() for item in history],
         'message': message,
         'lookupResults': [],
+        'toolResults': [],
         'memoryResults': [],
     }
     if project_memories:
@@ -581,6 +646,41 @@ def chat_with_project(message, history, attachment, project, ask, *, project_mem
             rows = project.lookup(action.collection, action.query.strip())
             instruction['lookupResults'].append({'collection': action.collection, 'query': action.query, 'items': rows})
             continue
+        if action.type == 'call_tool':
+            tname = action.toolName.strip()
+            spec = get_tool(tname)
+            if not spec or spec.risk != 'read':
+                tool_trace.append({'tool': tname or 'unknown', 'ok': False, 'summary': '仅允许自动执行只读工具'})
+                instruction['toolResults'].append({'tool': tname, 'error': 'only_read_tools_allowed'})
+                continue
+            try:
+                res = invoke_tool(tname, action.toolArgs, ToolContext(project_id=project_id, user_id=user_id))
+                tool_trace.append({'tool': tname, 'ok': True, 'summary': f'已调用 {tname}'})
+                instruction['toolResults'].append({'tool': tname, 'result': res})
+            except ToolError as exc:
+                tool_trace.append({'tool': tname, 'ok': False, 'summary': exc.message[:120]})
+                instruction['toolResults'].append({'tool': tname, 'error': exc.message})
+            continue
+        if action.type == 'propose_tool':
+            tname = action.toolName.strip()
+            spec = get_tool(tname)
+            if spec and spec.name == 'case_update':
+                changed_fields = sorted(k for k in (action.toolArgs or {}).keys() if k != 'caseId')
+                pending_tool_calls.append({
+                    'id': f'prop-{len(pending_tool_calls) + 1}-{tname}',
+                    'tool': tname,
+                    'risk': spec.risk,
+                    'reason': action.reason.strip() or f'建议应用 {tname} 修改',
+                    'arguments': action.toolArgs or {},
+                    'changedFields': changed_fields,
+                })
+                tool_trace.append({'tool': tname, 'ok': True, 'summary': f'已生成待确认修改（{", ".join(changed_fields) or "参数"}）'})
+            answer_text = action.text.strip() or action.reason.strip() or '已生成待确认的工具修改建议，请核对后点击确认应用。'
+            return {
+                **agent_reply(project, answer_text),
+                **({'toolTrace': tool_trace} if tool_trace else {}),
+                **({'pendingToolCalls': pending_tool_calls} if pending_tool_calls else {}),
+            }
         if action.type == 'search_memory':
             query = intent[1] if intent and intent[0] == 'delete' else action.query.strip()
             items = project_memory.search(memory_scope, query)
@@ -594,13 +694,21 @@ def chat_with_project(message, history, attachment, project, ask, *, project_mem
                 return {'answer': project_memory.forget(memory_scope, action.memoryId if action.memoryId in known_ids else None, detail)}
             return {'answer': '没有修改记忆。请明确说明要记住或忘记什么。'}
         if action.type == 'reply' and action.text.strip():
-            return agent_reply(project, action.text.strip())
+            return {
+                **agent_reply(project, action.text.strip()),
+                **({'toolTrace': tool_trace} if tool_trace else {}),
+                **({'pendingToolCalls': pending_tool_calls} if pending_tool_calls else {}),
+            }
         if action.type == 'propose_run':
             proposal = project.validate_run(action.assetRefs, action.environmentRefs)
             answer = action.text.strip() or '请核对测试范围。'
             if not proposal['candidateKeys']:
                 answer = '当前没有匹配的执行项，可以手动选择已有套件或用例。'
-            return {**agent_reply(project, answer), 'run': proposal}
+            return {
+                **agent_reply(project, answer),
+                'run': proposal,
+                **({'toolTrace': tool_trace} if tool_trace else {}),
+            }
         break
     raise ValueError('模型未完成项目查询，请缩小问题范围后重试')
 

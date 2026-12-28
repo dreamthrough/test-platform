@@ -588,7 +588,8 @@ def project_chat(body, goal, attachment, *, allow_run, project_id: str = "defaul
                              lambda prompt: rt.complete(llm, prompt), allow_run=allow_run,
                              project_memory=memory,
                              memory_scope=scope,
-                             project_memories=project_memories)
+                             project_memories=project_memories,
+                             project_id=project_id)
 
 
 class MemoryCreateRequest(BaseModel):

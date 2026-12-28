@@ -435,6 +435,21 @@ export type AgentExecution =
   | { state: 'interrupted' }
   | { state: 'blocked'; message: string; issues?: PreflightIssue[] }
   | { state: 'submitted'; summary: RunSummary; failure?: { name: string; detail?: string }; loadFailed?: boolean }
+export type AgentToolTraceItem = {
+  tool: string
+  ok: boolean
+  summary: string
+}
+
+export type AgentPendingToolCall = {
+  id: string
+  tool: string
+  risk: 'read' | 'write' | 'execute' | 'destructive'
+  reason: string
+  arguments: Record<string, unknown>
+  changedFields?: string[]
+}
+
 export type AgentTurn = {
   taskId?: string
   id: string
@@ -443,6 +458,8 @@ export type AgentTurn = {
   answer: string
   reportIds?: string[]
   memorySuggestion?: string
+  toolTrace?: AgentToolTraceItem[]
+  pendingToolCalls?: AgentPendingToolCall[]
   run?: { candidateKeys: string[]; environmentIds: string[] }
   caseCreation?: AgentCaseCreation
   execution?: AgentExecution
