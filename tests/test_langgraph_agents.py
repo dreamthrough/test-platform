@@ -115,3 +115,103 @@ def test_api_agent_langgraph_tool_loop_and_confirm_guard(graph_client):
     assert out["toolTrace"][0]["tool"] == "spec_rule_get" and out["toolTrace"][0]["ok"] is True
     assert out["pendingToolCalls"][0]["tool"] == "defect_create"
     assert "确认" in out["reply"]
+
+
+def test_triage_heal_graph_all_branches(graph_client):
+    # 1. stale_case branch -> proposes case_update with $.data.city
+    with main.db() as conn:
+        stale_res = [{
+            "id": "c-stale", "name": "新增地址", "method": "POST", "path": "/api/user/addresses",
+            "expectedStatus": 201, "actualStatus": 201, "outcome": "failed",
+            "responsePreview": {"code": 0, "data": {"city": "北京"}},
+            "assertionResults": [{
+                "type": "jsonpath", "target": "$.city", "operator": "eq", "expected": "北京",
+                "actual": None, "passed": False, "message": "JSONPath 目标路径不存在",
+            }],
+        }]
+        conn.execute(
+            """INSERT INTO runs (id, name, kind, status, case_total, pass_count, fail_count, environment_name, started_at, results_json)
+               VALUES ('tri-stale-01', '包裹路径失败', 'cases', 'failed', 1, 0, 1, '测试环境', '2026-12-29T00:00:00+00:00', ?)""",
+            (json.dumps(stale_res, ensure_ascii=False),),
+        )
+    r1 = graph_client.post("/api/agent/graphs/triage-heal", json={"runId": "tri-stale-01"})
+    assert r1.status_code == 200, r1.text
+    b1 = r1.json()
+    assert b1["classification"] == "stale_case"
+    assert [t["node"] for t in b1["graphTrace"]] == ["fetch_evidence", "classify", "propose_patch"]
+    assert b1["pendingToolCalls"][0]["tool"] == "case_update"
+    assert b1["pendingToolCalls"][0]["arguments"]["assertions"][0]["target"] == "$.data.city"
+
+    # 2. auth_env branch -> NEVER proposes changing expected status to 403
+    with main.db() as conn:
+        auth_res = [{
+            "id": "c-auth", "name": "删除优惠券", "method": "DELETE", "path": "/api/admin/coupons/abc",
+            "expectedStatus": 400, "actualStatus": 403, "outcome": "failed",
+            "responsePreview": {"code": 10021, "message": "无权限"},
+        }]
+        conn.execute(
+            """INSERT INTO runs (id, name, kind, status, case_total, pass_count, fail_count, environment_name, started_at, results_json)
+               VALUES ('tri-auth-01', '权限拒绝', 'cases', 'failed', 1, 0, 1, '测试环境', '2026-12-29T00:01:00+00:00', ?)""",
+            (json.dumps(auth_res, ensure_ascii=False),),
+        )
+    r2 = graph_client.post("/api/agent/graphs/triage-heal", json={"runId": "tri-auth-01"})
+    assert r2.status_code == 200
+    assert r2.json()["classification"] == "auth_env"
+    assert [t["node"] for t in r2.json()["graphTrace"]] == ["fetch_evidence", "classify", "check_env"]
+    assert r2.json()["pendingToolCalls"] == []
+
+    # 3. bug branch -> proposes defect_create (critical for 500)
+    with main.db() as conn:
+        bug_res = [{
+            "id": "c-bug", "name": "创建订单", "method": "POST", "path": "/api/orders",
+            "expectedStatus": 201, "actualStatus": 500, "outcome": "failed",
+            "responsePreview": {"code": 10051, "message": "服务器内部错误"},
+        }]
+        conn.execute(
+            """INSERT INTO runs (id, name, kind, status, case_total, pass_count, fail_count, environment_name, started_at, results_json)
+               VALUES ('tri-bug-01', '服务500', 'cases', 'failed', 1, 0, 1, '测试环境', '2026-12-29T00:02:00+00:00', ?)""",
+            (json.dumps(bug_res, ensure_ascii=False),),
+        )
+    r3 = graph_client.post("/api/agent/graphs/triage-heal", json={"runId": "tri-bug-01"})
+    assert r3.status_code == 200
+    assert r3.json()["classification"] == "bug"
+    assert [t["node"] for t in r3.json()["graphTrace"]] == ["fetch_evidence", "classify", "propose_defect"]
+    assert r3.json()["pendingToolCalls"][0]["tool"] == "defect_create"
+    assert r3.json()["pendingToolCalls"][0]["arguments"]["severity"] == "critical"
+
+
+def test_case_gen_gate_graph_rewrites_until_accepted(graph_client):
+    ep = graph_client.get("/api/endpoints").json()["items"][0]
+    res = graph_client.post("/api/agent/graphs/case-gen-gate", json={
+        "endpointId": ep["id"],
+        "goal": "验证正向返回与业务字段",
+        "threshold": 0.90,
+        "maxAttempts": 3,
+    })
+    assert res.status_code == 200, res.text
+    body = res.json()
+    nodes = [t["node"] for t in body["graphTrace"]]
+    assert nodes == ["load_context", "generate_draft", "score_gate", "rewrite_draft", "score_gate", "finalize"]
+    assert body["history"][0]["score"] == 0.60 and body["history"][0]["accepted"] is False
+    assert body["accepted"] is True
+    assert body["score"]["score"] >= 0.90
+    targets = {a["target"] for a in body["candidate"]["assertions"]}
+    assert "$.code" in targets
+    assert any(t.startswith("$.data") for t in targets)
+
+
+def test_release_gate_graph_parallel_fan_out(graph_client):
+    # Clean workspace -> no blockers
+    r1 = graph_client.post("/api/agent/graphs/release-gate")
+    assert r1.status_code == 200, r1.text
+    b1 = r1.json()
+    node_names = {t["node"] for t in b1["graphTrace"]}
+    assert {"start", "check_spec_diff", "check_coverage", "check_case_quality", "check_env", "decide_gate"} <= node_names
+    assert b1["decision"] in {"go", "warn"}
+
+    # Add a critical open defect -> gate flips to no_go
+    graph_client.post("/api/defects", json={"title": "阻断性下单故障", "severity": "critical"})
+    r2 = graph_client.post("/api/agent/graphs/release-gate")
+    assert r2.status_code == 200
+    assert r2.json()["decision"] == "no_go"
+    assert any("critical/blocker" in msg for msg in r2.json()["blockers"])

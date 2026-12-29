@@ -114,3 +114,62 @@ def get_quality_overview_analytics(
         },
     }
 
+
+class TriageGraphRequest(BaseModel):
+    runId: str = Field(min_length=1)
+
+
+@router.post("/api/agent/graphs/triage-heal")
+def invoke_triage_heal_graph(
+    body: TriageGraphRequest,
+    auth: AuthContext = require_project("viewer", token_scope="read"),
+):
+    """Run the LangGraph `failure-triage-and-heal` workflow for a failed test run."""
+    from ..services.triage_graph import run_triage_heal_graph
+
+    try:
+        return run_triage_heal_graph(
+            project_id=auth.project_id,
+            user_id=auth.user_id,
+            run_id=body.runId.strip(),
+        )
+    except ToolError as exc:
+        raise HTTPException(exc.status_code, {"code": exc.code, "message": exc.message}) from None
+
+
+class CaseGenGateGraphRequest(BaseModel):
+    endpointId: str = Field(min_length=1)
+    goal: str = ""
+    threshold: float = Field(default=0.90, ge=0.0, le=1.0)
+    maxAttempts: int = Field(default=3, ge=1, le=4)
+
+
+@router.post("/api/agent/graphs/case-gen-gate")
+def invoke_case_gen_gate_graph(
+    body: CaseGenGateGraphRequest,
+    auth: AuthContext = require_project("viewer", token_scope="read"),
+):
+    """Run the LangGraph `generate -> score_gate -> rewrite` self-improving case generation loop."""
+    from ..services.case_gen_graph import run_case_gen_gate_graph
+
+    try:
+        return run_case_gen_gate_graph(
+            project_id=auth.project_id,
+            endpoint_id=body.endpointId.strip(),
+            goal=body.goal.strip(),
+            threshold=body.threshold,
+            max_attempts=body.maxAttempts,
+        )
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from None
+
+
+@router.post("/api/agent/graphs/release-gate")
+def invoke_release_gate_graph(
+    auth: AuthContext = require_project("viewer", token_scope="read"),
+):
+    """Run the parallel Fan-out/Fan-in LangGraph `release-regression-gate` workflow."""
+    from ..services.release_gate_graph import run_release_gate_graph
+
+    return run_release_gate_graph(project_id=auth.project_id, user_id=auth.user_id)
+
