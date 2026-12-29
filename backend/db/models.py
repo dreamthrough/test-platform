@@ -606,3 +606,71 @@ defects = Table(
 )
 Index("defects_by_project", defects.c.project_id, defects.c.status, defects.c.created_at)
 Index("defects_by_run", defects.c.run_id)
+
+ui_pages = Table(
+    "ui_pages",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("project_id", Text, nullable=False, server_default="default"),
+    Column("name", Text, nullable=False),
+    Column("url_path", Text, nullable=False, server_default="/"),
+    Column("description", Text, nullable=False, server_default=""),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+)
+Index("ui_pages_by_project", ui_pages.c.project_id)
+
+ui_elements = Table(
+    "ui_elements",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("project_id", Text, nullable=False, server_default="default"),
+    Column("page_id", Text, nullable=False),
+    Column("name", Text, nullable=False),
+    Column("locator_type", Text, nullable=False, server_default="css"),  # css | xpath | text | role | testid
+    Column("locator_value", Text, nullable=False),
+    Column("fallback_locators_json", Text, nullable=False, server_default="[]"),
+    Column("description", Text, nullable=False, server_default=""),
+    Column("updated_at", Text, nullable=False),
+)
+Index("ui_elements_by_page", ui_elements.c.project_id, ui_elements.c.page_id)
+
+ui_cases = Table(
+    "ui_cases",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("project_id", Text, nullable=False, server_default="default"),
+    Column("name", Text, nullable=False),
+    Column("description", Text, nullable=False, server_default=""),
+    Column("start_url", Text, nullable=False, server_default=""),
+    Column("steps_json", Text, nullable=False, server_default="[]"),
+    Column("tags_json", Text, nullable=False, server_default="[]"),
+    Column("enabled", Integer, nullable=False, server_default="1"),
+    Column("last_status", Text, nullable=True),
+    Column("last_run_id", Text, nullable=True),
+    Column("created_by", Text, nullable=True),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+)
+Index("ui_cases_by_project", ui_cases.c.project_id, ui_cases.c.updated_at)
+
+ui_runs = Table(
+    "ui_runs",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("project_id", Text, nullable=False, server_default="default"),
+    Column("case_id", Text, nullable=False),
+    Column("case_name", Text, nullable=False),
+    Column("environment_name", Text, nullable=False, server_default=""),
+    Column("base_url", Text, nullable=False, server_default=""),
+    Column("status", Text, nullable=False, server_default="queued"),  # queued | running | passed | failed | error | unavailable
+    Column("step_results_json", Text, nullable=False, server_default="[]"),
+    Column("diagnostics_json", Text, nullable=False, server_default="{}"),
+    Column("healed_count", Integer, nullable=False, server_default="0"),
+    Column("duration_ms", Integer, nullable=False, server_default="0"),
+    Column("error", Text, nullable=True),
+    Column("started_at", Text, nullable=False),
+    Column("finished_at", Text, nullable=True),
+)
+Index("ui_runs_by_project", ui_runs.c.project_id, ui_runs.c.started_at)
+Index("ui_runs_by_case", ui_runs.c.case_id)

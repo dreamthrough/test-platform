@@ -117,6 +117,10 @@ docker compose up -d --build
   - 变更与发布门禁：`spec_diff_list`、`spec_diff_get`、`plan_list`
   - 项目知识文档：`project_doc_list`、`project_doc_get`、`project_doc_save`、`project_doc_search`（分块检索）
   - 质量门控、缺陷与用量分析：`case_review`、`coverage_gap_scan`、`candidate_score`、`defect_list`、`defect_create`、`llm_usage_summary`
+  - UI 自动化（Playwright）：`ui_runtime_status`、`ui_page_list`、`ui_case_list`、`ui_case_generate`（需确认）
+- **LangGraph `StateGraph` 双端编排**（`v1.1`）：
+  - **接口测试 Agent**（`POST /api/ai/agent/run-graph`）：`load_context → reason ⇄ execute_tool（只读自动执行 / 写入转人工确认）→ finalize`
+  - **UI 自动化 Agent**（`POST /api/ui/agent/run-graph`）：`explore → plan → run ⇄ heal → sync_assets`，支持 SPA 真实元素探索、LLM 步骤规划、定位器自愈回写与报告持久化控制台/网络报错，并与接口测试数据及记忆域（`ui:<project_id>` vs `project:<project_id>`）严格隔离。
 - **内置 Agent 可视化**：`AgentWorkbench` 支持最多 5 步只读工具链调用（折叠展示 `ToolTraceBar`），并将 `case_update` 等写入建议渲染为 **「确认应用 / 跳过」** 卡片；即使离线分析报告，确定性的 `$.data.*` 路径修复也会自动生成一键应用卡片。
 
 ### 2. 接入外部 Agent（MCP Server）
@@ -147,6 +151,7 @@ docker compose up -d --build
 | [`openapi-onboarding`](./skills/openapi-onboarding/SKILL.md) | 文档导入后环境连通性、鉴权方案与前置变量检查 |
 | [`flow-and-fixture-builder`](./skills/flow-and-fixture-builder/SKILL.md) | 依赖图谱分析、业务流变量连线审查与 CRUD 配套夹具推荐 |
 | [`release-regression-gate`](./skills/release-regression-gate/SKILL.md) | 发版前 OpenAPI Diff 影响面评估、门禁与 Go/No-Go 建议 |
+| [`ui-automation-playwright`](./skills/ui-automation-playwright/SKILL.md) | Playwright 页面探索、用例生成、定位器自愈与 UI 失败转缺陷闭环 |
 
 ---
 
@@ -159,19 +164,20 @@ docker compose up -d --build
 │   ├── FlowsPage.tsx         # 业务流程编排、AI 一句话生成与依赖图谱
 │   ├── DatasetsPage.tsx      # Setup/Teardown 测试夹具编排、试跑与数据集
 │   ├── EnvironmentPage.tsx   # 环境配置、加密变量托管与真实网关健康探测
+│   ├── UiAutomationPage.tsx  # Playwright UI 自动化（页面/元素/用例编排/报告/Graph 闭环）
 │   ├── AgentWorkbench.tsx    # 项目级测试 Agent 对话、工具调用追踪与修改确认卡片
 │   └── RunReportDialog.tsx   # 结构化执行报告与内嵌 Allure 视图
 ├── backend/                  # FastAPI + SQLAlchemy/Alembic + pytest 执行后端
-│   ├── agent_tools/          # 统一 Tool Registry（32 个标准工具，支持 OpenAI/Anthropic/MCP）
+│   ├── agent_tools/          # 统一 Tool Registry（36 个标准工具，支持 OpenAI/Anthropic/MCP）
 │   ├── mcp_server.py         # 零依赖 MCP JSON-RPC 2.0 stdio 服务
-│   ├── routers/              # REST / 流式接口（specs/cases/flows/recipes/runs/plans/ci/tools）
-│   ├── services/             # OpenAPI 解析、依赖图谱、执行准备、Diff、自愈诊断、通知
+│   ├── routers/              # REST / 流式接口（specs/cases/flows/recipes/runs/plans/ci/tools/ui）
+│   ├── services/             # OpenAPI 解析、依赖图谱、执行准备、Diff、自愈诊断、UI 引擎与 LangGraph
 │   ├── pytest_harness/       # pytest 动态执行器、通用断言引擎与脱敏诊断
 │   ├── db/                   # 数据库模型、连接封装与 Alembic 迁移脚本
-│   ├── prompts/              # 可自定义的用例生成与测试 Agent 提示词
+│   ├── prompts/              # 可自定义的用例生成、接口 Agent 与 UI Agent 提示词
 │   ├── worker.py             # 独立并发任务执行 Worker
 │   └── scheduler.py          # Cron 定时执行计划调度器
-├── skills/                   # 7 个可复用 SKILL.md 工作流 SOP
+├── skills/                   # 8 个可复用 SKILL.md 工作流 SOP
 ├── deploy/                   # Docker 启动入口脚本
 ├── scripts/                  # SQLite → PostgreSQL 迁移工具
 └── tests/                    # pytest 自动化回归测试套件

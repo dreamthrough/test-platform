@@ -231,10 +231,10 @@ def test_phase3_domain_tools_registered_and_callable(tools_client):
         "plan_list",
     }
     assert expected_phase3 <= names
-    assert {"project_doc_list", "project_doc_get", "project_doc_save", "project_doc_search", "case_review", "coverage_gap_scan", "llm_usage_summary", "candidate_score", "defect_list", "defect_create"} <= names
-    assert listed["count"] == 32
+    assert {"project_doc_list", "project_doc_get", "project_doc_save", "project_doc_search", "case_review", "coverage_gap_scan", "llm_usage_summary", "candidate_score", "defect_list", "defect_create", "ui_runtime_status", "ui_page_list", "ui_case_list", "ui_case_generate"} <= names
+    assert listed["count"] == 36
 
-    for tool_name in ("dep_graph_get", "flow_list", "recipe_discover_templates", "recipe_list", "dataset_list", "spec_diff_list", "plan_list", "project_doc_list", "case_review", "coverage_gap_scan", "llm_usage_summary", "defect_list"):
+    for tool_name in ("dep_graph_get", "flow_list", "recipe_discover_templates", "recipe_list", "dataset_list", "spec_diff_list", "plan_list", "project_doc_list", "case_review", "coverage_gap_scan", "llm_usage_summary", "defect_list", "ui_runtime_status", "ui_page_list", "ui_case_list"):
         res = tools_client.post(f"/api/agent/tools/{tool_name}/invoke", json={"arguments": {}})
         assert res.status_code == 200, f"{tool_name} failed: {res.text}"
         assert isinstance(res.json()["result"], dict)
