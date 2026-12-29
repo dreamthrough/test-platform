@@ -14,7 +14,7 @@ AI-driven OpenAPI / Swagger API testing workbench with:
 
 - `backend/main.py` — FastAPI app entrypoint, lifespan hooks, router assembly.
 - `backend/routers/` — HTTP & streaming endpoints (`specs`, `cases`, `flows`, `recipes`, `runs`, `environments`, `plans`, `agent`, `tools`, `ui_automation`, `docs`, `defects`, `workspace_state`, `projects`, `ci`, etc.).
-- `backend/services/` — Domain logic (`openapi`, `dependencies`, `execution`, `allure`, `spec_diff`, `healing`, `secrets`, `plans`, `notifier`, `quality`, `usage`, `knowledge`, `ui_runner`, `ui_graph`, `api_agent_graph`).
+- `backend/services/` — Domain logic (`openapi`, `dependencies`, `execution`, `allure`, `spec_diff`, `healing`, `secrets`, `plans`, `notifier`, `quality`, `usage`, `knowledge`, `ui_runner`, `ui_graph`, `api_agent_graph`, `triage_graph`, `case_gen_graph`, `release_gate_graph`).
 - `backend/db/` — SQLAlchemy models (`models.py`), connection/schema helpers (`engine.py`), and Alembic migrations (`migrations/versions/`).
 - `backend/prompts/` — Runtime system prompts for test case generation (`create_testcase.md`), the API test agent (`project_agent.md`), and the isolated Playwright UI agent (`ui_agent.md`).
 - `backend/pytest_harness/` — `pytest` runner, assertion engine, variable substitution, and redacted diagnostics.

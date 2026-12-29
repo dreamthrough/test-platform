@@ -118,9 +118,12 @@ docker compose up -d --build
   - 项目知识文档：`project_doc_list`、`project_doc_get`、`project_doc_save`、`project_doc_search`（分块检索）
   - 质量门控、缺陷与用量分析：`case_review`、`coverage_gap_scan`、`candidate_score`、`defect_list`、`defect_create`、`llm_usage_summary`
   - UI 自动化（Playwright）：`ui_runtime_status`、`ui_page_list`、`ui_case_list`、`ui_case_generate`（需确认）
-- **LangGraph `StateGraph` 双端编排**（`v1.1`）：
+- **LangGraph `StateGraph` 编排**（`v1.1`，共 5 张状态图，零新增依赖）：
   - **接口测试 Agent**（`POST /api/ai/agent/run-graph`）：`load_context → reason ⇄ execute_tool（只读自动执行 / 写入转人工确认）→ finalize`
   - **UI 自动化 Agent**（`POST /api/ui/agent/run-graph`）：`explore → plan → run ⇄ heal → sync_assets`，支持 SPA 真实元素探索、LLM 步骤规划、定位器自愈回写与报告持久化控制台/网络报错，并与接口测试数据及记忆域（`ui:<project_id>` vs `project:<project_id>`）严格隔离。
+  - **失败归因与自愈图**（`POST /api/agent/graphs/triage-heal`）：`fetch_evidence → classify → propose_patch / check_env / propose_defect`
+  - **用例生成与评分重写图**（`POST /api/agent/graphs/case-gen-gate`）：`load_context → generate_draft → score_gate ⇄ rewrite_draft → finalize`
+  - **发版回归门禁并行图**（`POST /api/agent/graphs/release-gate`）：`start → 并行(spec_diff / coverage / case_quality / env) → decide_gate(go | warn | no_go)`
 - **内置 Agent 可视化**：`AgentWorkbench` 支持最多 5 步只读工具链调用（折叠展示 `ToolTraceBar`），并将 `case_update` 等写入建议渲染为 **「确认应用 / 跳过」** 卡片；即使离线分析报告，确定性的 `$.data.*` 路径修复也会自动生成一键应用卡片。
 
 ### 2. 接入外部 Agent（MCP Server）
