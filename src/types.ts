@@ -460,6 +460,7 @@ export type AgentTurn = {
   memorySuggestion?: string
   toolTrace?: AgentToolTraceItem[]
   pendingToolCalls?: AgentPendingToolCall[]
+  confirmPrompt?: string
   run?: { candidateKeys: string[]; environmentIds: string[] }
   caseCreation?: AgentCaseCreation
   execution?: AgentExecution

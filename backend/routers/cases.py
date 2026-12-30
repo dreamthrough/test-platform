@@ -204,6 +204,7 @@ class GenerateRequest(BaseModel):
     attachment: TextAttachment | None = None
     endpointOverrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
     replaceExisting: bool = True
+    supervisorGuard: bool = True
 
 
 def load_create_testcase_prompt() -> str:
@@ -768,6 +769,17 @@ def _execute_case_generation(
         raise HTTPException(400, "补充条件和附件仅在使用 AI 生成时有效")
     auto_select = not body.endpointIds
     extra_conditions = body.extraConditions.strip()
+    if body.supervisorGuard and extra_conditions:
+        from ..services.guardrails import validate_supervisor_input
+        from ..services.supervisor_graph import _check_ambiguity, _check_danger
+        check = validate_supervisor_input(extra_conditions)
+        if not check["ok"]:
+            raise HTTPException(400, f"Supervisor 前置护栏拦截（{check['code']}）：{check['reason']}")
+        risks = _check_danger(extra_conditions)
+        if risks:
+            raise HTTPException(400, f"Supervisor 安全护栏拦截：{'；'.join(risks)}。请确认目标范围或去除高风险指令后再生成。")
+        if auto_select and not attachment and _check_ambiguity(extra_conditions):
+            raise HTTPException(400, "Supervisor 路由提示：补充条件过于模糊，未自动匹配接口。请明确接口名称、模块或业务场景（例如：为登录接口生成密码错误和账号锁定用例）。")
     if auto_select and not (llm_config and (extra_conditions or attachment)):
         raise HTTPException(400, "请选择至少一个接口，或启用 AI 并填写本轮补充条件或上传参考文件")
     allowed = {"正向场景", "参数校验", "权限校验", "异常处理"}

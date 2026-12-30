@@ -173,3 +173,37 @@ def invoke_release_gate_graph(
 
     return run_release_gate_graph(project_id=auth.project_id, user_id=auth.user_id)
 
+
+class SupervisorRequest(BaseModel):
+    goal: str = Field(min_length=1, max_length=2000)
+    confirm: bool = False
+    environmentId: str | None = None
+
+
+@router.post("/api/agent/supervisor")
+def invoke_supervisor_router(
+    body: SupervisorRequest,
+    auth: AuthContext = require_project("viewer", token_scope="read"),
+):
+    """LangGraph Supervisor multi-agent entrypoint with ambiguity/danger gates, anti-loop bounds, and strict grounding."""
+    from ..runtime import rt
+    from ..services.supervisor_graph import run_supervisor_graph
+    from .providers import resolve_ai_connection
+
+    llm_config = None
+    with rt.db() as conn:
+        try:
+            llm_config = resolve_ai_connection(conn, auth.project_id, None)
+        except Exception:
+            llm_config = None
+
+    return run_supervisor_graph(
+        project_id=auth.project_id,
+        user_id=auth.user_id,
+        goal=body.goal.strip(),
+        confirmed=body.confirm,
+        environment_id=body.environmentId,
+        llm_config=llm_config,
+        complete_fn=rt.complete if llm_config is not None else None,
+    )
+

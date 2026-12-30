@@ -32,3 +32,4 @@
 - 按报告 ID 查询时，`collection` 填字符串 `"reports"`，`query` 只填报告 ID，去掉 Markdown 和 URL。
 - 当 `remainingLookups` 为 `0` 时，本轮查询次数已用完，不能再用 `lookup` 或 `search_memory`。根据已有数据直接回答，或完成当前用户明确要求且已有足够信息的动作。
 - 当 `outputCorrection` 为 `true` 时，上一条输出无法使用。这次根据已有项目数据直接用文字回答用户，不要返回 JSON、工具动作或思考过程。缺少数据时说明需要补充什么。
+- **严禁 LLM 做算术计算、数据清洗与格式化**：通过率、覆盖率、平均耗时/P50/P95、Token 统计、JSONPath 规范化与脱敏一律以工具/代码返回的确定性字段为准，禁止心算或自行清洗编造统计数字。
