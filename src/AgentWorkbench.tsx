@@ -105,6 +105,21 @@ export function AgentWorkbench({ entry, fullPage, location, analyzeReportId, onC
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const [pendingPrompt, setPendingPrompt] = useState('')
+  const [supervisorMode, setSupervisorMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('api-test-agent:supervisor-mode')
+      return saved === null ? true : saved !== '0'
+    } catch {
+      return true
+    }
+  })
+  const toggleSupervisorMode = () => {
+    setSupervisorMode((prev) => {
+      const next = !prev
+      try { localStorage.setItem('api-test-agent:supervisor-mode', next ? '1' : '0') } catch {}
+      return next
+    })
+  }
   const upload = useAgentAttachment(pending, () => setError(''))
   const {payload:attachment, locked} = upload
   const submittedInput = useRef<{ prompt: string; file: typeof upload.item } | null>(null)
@@ -188,6 +203,68 @@ export function AgentWorkbench({ entry, fullPage, location, analyzeReportId, onC
     onConsumeAnalyzeReport?.()
     void send(prompt)
   }, [analyzeReportId, fullPage, ready, runs, onConsumeAnalyzeReport])
+
+  async function sendSupervisor(overridePrompt?: string, confirmOverride = false) {
+    const isAuto = typeof overridePrompt === 'string'
+    const prompt = (isAuto ? overridePrompt : goal).trim()
+    if (!prompt || !ready || request.current) return
+    const controller = new AbortController()
+    request.current = controller
+    setError('')
+    setPendingPrompt(prompt)
+    setPending(true)
+    try {
+      const activeEnvironment = runProps.environments.find(({ isActive }) => isActive)
+      const res = await api<{
+        status?: string
+        reply: string
+        reportIds?: string[]
+        pendingToolCalls?: AgentPendingToolCall[]
+        graphTrace?: { node: string; status: string; durationMs: number; summary: string }[]
+      }>('/agent/supervisor', {
+        ...jsonBody({ goal: prompt, confirm: confirmOverride, environmentId: activeEnvironment?.id }),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]),
+      })
+      if (controller.signal.aborted) return
+      const trace: AgentToolTraceItem[] = (res.graphTrace || []).map((t) => ({
+        tool: t.node,
+        ok: t.status !== 'error' && t.status !== 'blocked' && t.status !== 'fail',
+        summary: `${t.summary} (${t.durationMs}ms)`,
+      }))
+      const normalizedCalls = (res.pendingToolCalls || []).map((c, idx) => ({
+        ...c,
+        id: c.id || `sup-${Date.now()}-${idx}`,
+      }))
+      onTurn({
+        id: crypto.randomUUID(),
+        prompt: confirmOverride ? `确认执行：${prompt}` : prompt,
+        answer: res.reply,
+        reportIds: res.reportIds,
+        toolTrace: trace,
+        pendingToolCalls: normalizedCalls.length ? normalizedCalls : undefined,
+        confirmPrompt: res.status === 'confirmation_required' ? prompt : undefined,
+      })
+      if (!isAuto) updateGoal('')
+      setHistoryOpen(false)
+      if (res.reportIds?.length) void onDataChanged()
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Supervisor 路由执行失败')
+    } finally {
+      if (request.current === controller) request.current = null
+      setPending(false)
+      setPendingPrompt('')
+    }
+  }
+
+  async function dispatchMessage(overridePrompt?: string) {
+    const isAuto = typeof overridePrompt === 'string'
+    const hasAttachment = !isAuto && !!attachment
+    if (supervisorMode && !hasAttachment) {
+      await sendSupervisor(overridePrompt)
+      return
+    }
+    await send(overridePrompt)
+  }
 
   async function send(overridePrompt?: string) {
     const isAuto = typeof overridePrompt === 'string'
@@ -321,6 +398,18 @@ export function AgentWorkbench({ entry, fullPage, location, analyzeReportId, onC
           <div className="agent-reply">
             {turn.toolTrace && turn.toolTrace.length > 0 && <ToolTraceBar items={turn.toolTrace} />}
             <AgentAnswer answer={turn.answer} reportIds={turn.reportIds} />
+            {turn.confirmPrompt && (
+              <div style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="button-primary"
+                  disabled={pending}
+                  onClick={() => void sendSupervisor(turn.confirmPrompt, true)}
+                >
+                  确认执行（正式环境当天记住选择）
+                </button>
+              </div>
+            )}
             {turn.pendingToolCalls && turn.pendingToolCalls.length > 0 && (
               <div className="agent-pending-tools">
                 {turn.pendingToolCalls.map((call) => {
@@ -388,21 +477,33 @@ export function AgentWorkbench({ entry, fullPage, location, analyzeReportId, onC
       updateGoal(text)
       composer.current?.focus()
     }} hasDraft={!!goal.trim() || !!attachment} />}
-    <form className="agent-composer" {...upload.handlers} onSubmit={event => {event.preventDefault(); void send()}}>
+    <form className="agent-composer" {...upload.handlers} onSubmit={event => {event.preventDefault(); void dispatchMessage()}}>
       {!ready && <p className="agent-notice" role="status">等待连接测试引擎，连接后即可发送。</p>}
       <div className="agent-editor">
         <textarea ref={composer} aria-label="发给 Agent 的消息" className="agent-goal" value={goal} readOnly={locked}
-          aria-invalid={goal.length > MAX_GOAL || undefined} placeholder="问问这个项目，例如：最近一次测试为什么失败？或：帮我创建一个订单查询用例"
+          aria-invalid={goal.length > MAX_GOAL || undefined} placeholder={supervisorMode
+            ? '默认走 Supervisor 路由：描述明确测试目标，不明确或危险指令会先向您确认'
+            : '问问这个项目，例如：最近一次测试为什么失败？或：帮我创建一个订单查询用例'}
           onKeyDown={event => {
             if (!fullPage && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault()
-              if (!event.repeat) void send()
+              if (!event.repeat) void dispatchMessage()
             }
           }}
           onChange={event => updateGoal(event.target.value)} />
         <AttachmentPreview upload={upload}/>
         <div className="agent-compose-actions">
           <AttachmentButtons upload={upload}/>
+          <button
+            type="button"
+            className="button-secondary"
+            aria-pressed={supervisorMode}
+            title="开启后默认由 LangGraph Supervisor 拆解任务给子 Agent；不明确反问、危险操作拦截、防死循环"
+            onClick={toggleSupervisorMode}
+            style={supervisorMode ? { borderColor: 'var(--primary)', background: 'var(--primary-weak)', color: 'var(--primary)' } : undefined}
+          >
+            Supervisor 路由：{supervisorMode ? '已开启' : '已关闭'}
+          </button>
           <button type="submit" className="button-primary" disabled={!canSend}>
             {pending ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <ArrowRight size={15} aria-hidden="true" />}
             {pending ? '处理中' : '发送'}
@@ -417,9 +518,10 @@ export function AgentWorkbench({ entry, fullPage, location, analyzeReportId, onC
   if (fullPage) return <Frame>{conversation}</Frame>
   return <>
     {entry && createPortal(<AgentEntry goal={goal} onGoal={updateGoal} locked={locked}
-      maxLength={MAX_GOAL} upload={upload} onSubmit={() => {
+      maxLength={MAX_GOAL} upload={upload} supervisorMode={supervisorMode} onToggleSupervisor={toggleSupervisorMode}
+      onSubmit={() => {
         open()
-        if (canSend) void send()
+        if (canSend) void dispatchMessage()
       }} />, entry)}
     <AgentDrawer open={drawerOpen} onOpen={open} onClose={() => setDrawerOpen(false)} pending={pending}>
       {conversation}

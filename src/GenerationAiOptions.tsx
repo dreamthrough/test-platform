@@ -13,6 +13,7 @@ type Attachment = { name: string; text: string }
 export function useGenerationAi() {
   const [connection] = useState(readAiConnection)
   const [enabled, setEnabled] = useState(false)
+  const [supervisorGuard, setSupervisorGuard] = useState(true)
   const [conditions, setConditions] = useState('')
   const [attachment, setAttachment] = useState<Attachment>()
   const [fileError, setFileError] = useState('')
@@ -47,10 +48,10 @@ export function useGenerationAi() {
 
   const extraConditions = conditions.trim()
   return {
-    connection, enabled, setEnabled, conditions, setConditions, attachment, readingFile, fileError, readAttachment, clearAttachment,
+    connection, enabled, setEnabled, supervisorGuard, setSupervisorGuard, conditions, setConditions, attachment, readingFile, fileError, readAttachment, clearAttachment,
     blocked: enabled && (readingFile || !!fileError),
     hasContext: Boolean(extraConditions || attachment),
-    requestFields: enabled && connection ? { llm: connection, extraConditions, attachment } : {},
+    requestFields: enabled && connection ? { llm: connection, extraConditions, attachment, supervisorGuard } : { supervisorGuard },
   }
 }
 
@@ -63,6 +64,10 @@ export function GenerationAiOptions({ ai, busy, onConfigure, allowAutoSelect = f
   return <div className="generation-ai">
     <label className="checkbox-line model-toggle"><input type="checkbox" checked={ai.enabled} disabled={busy || ai.readingFile} onChange={(event) => ai.setEnabled(event.target.checked)} /><span>本次使用 AI 生成 · {connectionLabel(ai.connection)}</span></label>
     {ai.enabled && <div className="generation-ai-context">
+      <label className="checkbox-line" style={{ fontSize: 12.5, color: 'var(--primary)' }}>
+        <input type="checkbox" checked={ai.supervisorGuard} disabled={busy} onChange={(event) => ai.setSupervisorGuard(event.target.checked)} />
+        <span>Supervisor 路由安全护栏（默认开启：拦截危险/生产指令，模糊需求先反问，不编造接口）</span>
+      </label>
       <label className="form-field">
         <span>本轮补充条件{!allowAutoSelect && <em> 可选</em>}</span>
         <textarea value={ai.conditions} disabled={busy} maxLength={MAX_CONDITIONS} rows={3}

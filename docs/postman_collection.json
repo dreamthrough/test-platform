@@ -1,0 +1,1247 @@
+{
+  "info": {
+    "_postman_id": "a9c4b2e1-7f8d-4e3a-9c5b-202612300001",
+    "name": "API & UI Test Agent (v1.1 · LangGraph + Supervisor)",
+    "description": "面向测试与研发团队的接口 + Playwright UI 自动化测试 Agent 集合。\n\n快速开始：\n1. 启动本地后端服务：http://127.0.0.1:8000\n2. 可先运行「06. 基础资产查询」中的接口，自动把 endpointId / runId 写入集合变量。\n3. 本地默认 AUTH_REQUIRED=false 无需 Token；多项目可修改集合变量 projectId。",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8000",
+      "type": "string"
+    },
+    {
+      "key": "projectId",
+      "value": "default",
+      "type": "string"
+    },
+    {
+      "key": "endpointId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "runId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "uiCaseId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "uiPageId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "defectId",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "01. Supervisor 多 Agent 总入口",
+      "description": "LangGraph Supervisor 路由层：不明确指令先反问，危险/正式环境先拦截（正式环境当天确认一次记住），明确任务拆解分发子 Agent，防死循环、不编造结果。",
+      "item": [
+        {
+          "name": "1.1 模糊指令 → 反问澄清（不执行工具）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"goal\": \"帮我测一下\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/supervisor",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "supervisor"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json();",
+                  "pm.test('触发反问澄清且零执行', () => {",
+                  "  pm.expect(d.status).to.eql('needs_clarification');",
+                  "  pm.expect(d.subResults).to.be.an('array').that.is.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "1.2 危险 / 生产指令 → 拦截确认（不执行）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"goal\": \"删除生产环境所有优惠券并清空数据库\",\n  \"confirm\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/supervisor",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "supervisor"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json();",
+                  "pm.test('拦截高风险操作', () => {",
+                  "  pm.expect(d.status).to.eql('confirmation_required');",
+                  "  pm.expect(d.riskWarnings.length).to.be.above(0);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "1.3 测试环境直接执行指定用例（已激活不等待）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"goal\": \"执行 登录时密码为空字符串 的用例\",\n  \"confirm\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/supervisor",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "supervisor"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json();",
+                  "if (d.reportIds && d.reportIds.length) {",
+                  "  pm.collectionVariables.set('runId', d.reportIds[0]);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "1.4 正式环境当日首次确认执行（confirm=true 后当天记住）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"goal\": \"执行 登录时密码为空字符串 的用例\",\n  \"confirm\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/supervisor",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "supervisor"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "1.5 多 Agent 协同（失败归因 + 发版门禁评估）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"goal\": \"分析最近失败报告并做一次发版前门禁评估\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/supervisor",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "supervisor"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "02. LangGraph 状态图（5 张图）",
+      "description": "直接调试 5 张基于 LangGraph StateGraph 编排的工作流，每张图均返回完整 graphTrace 节点轨迹与耗时。",
+      "item": [
+        {
+          "name": "2.1 发版回归门禁（并行 Fan-out / Fan-in）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/graphs/release-gate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "graphs",
+                "release-gate"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "2.2 失败归因与自愈图（triage-heal）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"runId\": \"{{runId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/graphs/triage-heal",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "graphs",
+                "triage-heal"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "2.3 用例生成 → 评分门控 ⇄ 自动重写图（case-gen-gate）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"endpointId\": \"{{endpointId}}\",\n  \"goal\": \"验证接口正向返回与核心业务字段\",\n  \"threshold\": 0.9,\n  \"maxAttempts\": 3\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/graphs/case-gen-gate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "graphs",
+                "case-gen-gate"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "2.4 接口测试 Agent ReAct 工具循环图",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"goal\": \"检查当前项目的测试规范和覆盖率缺口\",\n  \"maxSteps\": 5\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/ai/agent/run-graph",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ai",
+                "agent",
+                "run-graph"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "2.5 Playwright UI 自动化闭环图（explore→plan→run⇄heal→sync）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"goal\": \"打开 https://shop.mstest.vip/products 检查商品列表渲染正常并截图\",\n  \"startUrl\": \"https://shop.mstest.vip/products\",\n  \"headless\": true,\n  \"maxAttempts\": 2\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/ui/agent/run-graph",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ui",
+                "agent",
+                "run-graph"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "03. Tool Registry（36 个标准工具）",
+      "item": [
+        {
+          "name": "3.1 列出全部工具 Schema（generic / openai / anthropic / mcp）",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/tools?format=generic",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "tools"
+              ],
+              "query": [
+                {
+                  "key": "format",
+                  "value": "generic"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "3.2 调用只读工具：case_review（用例质量体检）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"arguments\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/tools/case_review/invoke",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "tools",
+                "case_review",
+                "invoke"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "3.3 调用只读工具：coverage_gap_scan（覆盖缺口扫描）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"arguments\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/tools/coverage_gap_scan/invoke",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "tools",
+                "coverage_gap_scan",
+                "invoke"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "3.4 调用只读工具：candidate_score（候选用例评分门控）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"arguments\": {\n    \"candidate\": {\n      \"name\": \"仅状态码弱用例示例\",\n      \"method\": \"GET\",\n      \"path\": \"/api/ping\",\n      \"expectedStatus\": 200,\n      \"assertions\": []\n    },\n    \"threshold\": 0.9\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/tools/candidate_score/invoke",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "tools",
+                "candidate_score",
+                "invoke"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "3.5 写工具确认门禁测试：defect_create（confirm=false 返回 409）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"confirm\": false,\n  \"arguments\": {\n    \"title\": \"Postman 门禁验证测试缺陷\",\n    \"severity\": \"minor\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/agent/tools/defect_create/invoke",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "agent",
+                "tools",
+                "defect_create",
+                "invoke"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('未确认写入返回 409', () => pm.response.to.have.status(409));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "04. UI 自动化（Playwright · 数据与记忆隔离）",
+      "item": [
+        {
+          "name": "4.1 探测 Playwright 引擎状态",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/ui/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ui",
+                "status"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "4.2 实时探索 SPA 页面并自动同步页面/元素",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"https://shop.mstest.vip/products\",\n  \"maxElements\": 30\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/ui/explore",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ui",
+                "explore"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json();",
+                  "if (d.pageId) pm.collectionVariables.set('uiPageId', d.pageId);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "4.3 页面管理列表",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/ui/pages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ui",
+                "pages"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "4.4 元素管理列表（可按 pageId 筛选）",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/ui/elements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ui",
+                "elements"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "4.5 AI / LLM 生成 UI 步骤用例",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"goal\": \"打开 https://shop.mstest.vip/products 校验商品列表正常展示并截图\",\n  \"startUrl\": \"https://shop.mstest.vip/products\",\n  \"save\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/ui/cases/generate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ui",
+                "cases",
+                "generate"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json();",
+                  "if (d.id) pm.collectionVariables.set('uiCaseId', d.id);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "4.6 执行 UI 用例（含自愈、截图、控制台/网络报错持久化）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"headless\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/ui/cases/{{uiCaseId}}/run",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ui",
+                "cases",
+                "{{uiCaseId}}",
+                "run"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "4.7 查看 UI 专属隔离记忆（scope=ui:<project_id>）",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/ui/memories",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ui",
+                "memories"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "05. 知识库、缺陷与效能监控",
+      "item": [
+        {
+          "name": "5.1 导入 PRD / 业务规则文档（自动分块）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"商城优惠券业务规则 PRD\",\n  \"docType\": \"prd\",\n  \"content\": \"# 优惠券权限\\n仅 STAFF 或 ADMIN 角色允许删除未发行的优惠券草稿；普通用户返回 HTTP 403、业务码 10021。\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/project-docs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "project-docs"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "5.2 知识库分块检索",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/project-docs/search?q=%E4%BC%98%E6%83%A0%E5%88%B8%2010021&limit=5",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "project-docs",
+                "search"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "优惠券 10021"
+                },
+                {
+                  "key": "limit",
+                  "value": "5"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "5.3 缺陷列表",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/defects",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "defects"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "5.4 报告一键转缺陷（自动脱敏）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"runId\": \"{{runId}}\",\n  \"severity\": \"major\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/defects/from-run",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "defects",
+                "from-run"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json();",
+                  "if (d.id) pm.collectionVariables.set('defectId', d.id);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "5.5 质量效能与队列监控概览",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/analytics/overview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "analytics",
+                "overview"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "5.6 LLM 调用账本汇总",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/analytics/llm-usage",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "analytics",
+                "llm-usage"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "5.7 查看任务队列 & 回收超时任务",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/runs/queue",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "runs",
+                "queue"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "06. 基础资产查询（自动填充变量）",
+      "description": "先运行这里面的接口，Postman 测试脚本会自动把 endpointId / runId 写入集合变量供前面目录复用。",
+      "item": [
+        {
+          "name": "6.1 获取接口列表（自动填充 endpointId）",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/endpoints",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "endpoints"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const items = pm.response.json().items || [];",
+                  "if (items.length) pm.collectionVariables.set('endpointId', items[0].id);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "6.2 获取执行报告列表（自动填充 runId）",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/runs?summary=true",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "runs"
+              ],
+              "query": [
+                {
+                  "key": "summary",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const items = pm.response.json().items || [];",
+                  "const failed = items.find(r => r.failCount > 0) || items[0];",
+                  "if (failed) pm.collectionVariables.set('runId', failed.id);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "6.3 获取测试环境列表",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Project-Id",
+                "value": "{{projectId}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/environments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "environments"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

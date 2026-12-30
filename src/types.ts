@@ -1,4 +1,4 @@
-export type PageKey = 'projects' | 'overview' | 'coverage' | 'interfaces' | 'dependencies' | 'spec' | 'cases' | 'flows' | 'datasets' | 'environment' | 'suites' | 'plans' | 'reports' | 'agent' | 'ai' | 'team' | 'report-detail'
+export type PageKey = 'projects' | 'overview' | 'coverage' | 'interfaces' | 'dependencies' | 'spec' | 'ui_pages' | 'ui_automation' | 'ui_cases' | 'ui_reports' | 'cases' | 'flows' | 'datasets' | 'environment' | 'suites' | 'plans' | 'reports' | 'agent' | 'ai' | 'team' | 'report-detail'
 
 export type PlatformUser = {
   id: string
@@ -460,6 +460,7 @@ export type AgentTurn = {
   memorySuggestion?: string
   toolTrace?: AgentToolTraceItem[]
   pendingToolCalls?: AgentPendingToolCall[]
+  confirmPrompt?: string
   run?: { candidateKeys: string[]; environmentIds: string[] }
   caseCreation?: AgentCaseCreation
   execution?: AgentExecution

@@ -932,3 +932,29 @@ def approve_agent_task(task_id: str, body: tasks.Approval, background_tasks: Bac
     if not external:
         background_tasks.add_task(execute_agent_task, task_id, run_id, payload, cases, login, row['batch_id'])
     return result
+
+
+class ApiGraphChatPayload(BaseModel):
+    goal: str = Field(min_length=1, max_length=2000)
+    maxSteps: int = Field(default=5, ge=1, le=8)
+
+
+@router.post('/api/ai/agent/run-graph')
+def run_api_agent_graph_endpoint(body: ApiGraphChatPayload, auth: AuthContext = require_project('viewer', token_scope='read')):
+    """Execute the LangGraph StateGraph API Test Agent ReAct loop with Tool Registry confirmation guards."""
+    from ..services.api_agent_graph import run_api_agent_graph
+
+    llm_config = None
+    with rt.db() as connection:
+        try:
+            llm_config = resolve_ai_connection(connection, auth.project_id, None)
+        except Exception:
+            llm_config = None
+    return run_api_agent_graph(
+        project_id=auth.project_id,
+        user_id=auth.user_id,
+        goal=body.goal.strip(),
+        llm_config=llm_config,
+        complete_fn=rt.complete if llm_config is not None else None,
+        max_steps=body.maxSteps,
+    )

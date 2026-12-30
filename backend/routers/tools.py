@@ -114,3 +114,96 @@ def get_quality_overview_analytics(
         },
     }
 
+
+class TriageGraphRequest(BaseModel):
+    runId: str = Field(min_length=1)
+
+
+@router.post("/api/agent/graphs/triage-heal")
+def invoke_triage_heal_graph(
+    body: TriageGraphRequest,
+    auth: AuthContext = require_project("viewer", token_scope="read"),
+):
+    """Run the LangGraph `failure-triage-and-heal` workflow for a failed test run."""
+    from ..services.triage_graph import run_triage_heal_graph
+
+    try:
+        return run_triage_heal_graph(
+            project_id=auth.project_id,
+            user_id=auth.user_id,
+            run_id=body.runId.strip(),
+        )
+    except ToolError as exc:
+        raise HTTPException(exc.status_code, {"code": exc.code, "message": exc.message}) from None
+
+
+class CaseGenGateGraphRequest(BaseModel):
+    endpointId: str = Field(min_length=1)
+    goal: str = ""
+    threshold: float = Field(default=0.90, ge=0.0, le=1.0)
+    maxAttempts: int = Field(default=3, ge=1, le=4)
+
+
+@router.post("/api/agent/graphs/case-gen-gate")
+def invoke_case_gen_gate_graph(
+    body: CaseGenGateGraphRequest,
+    auth: AuthContext = require_project("viewer", token_scope="read"),
+):
+    """Run the LangGraph `generate -> score_gate -> rewrite` self-improving case generation loop."""
+    from ..services.case_gen_graph import run_case_gen_gate_graph
+
+    try:
+        return run_case_gen_gate_graph(
+            project_id=auth.project_id,
+            endpoint_id=body.endpointId.strip(),
+            goal=body.goal.strip(),
+            threshold=body.threshold,
+            max_attempts=body.maxAttempts,
+        )
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from None
+
+
+@router.post("/api/agent/graphs/release-gate")
+def invoke_release_gate_graph(
+    auth: AuthContext = require_project("viewer", token_scope="read"),
+):
+    """Run the parallel Fan-out/Fan-in LangGraph `release-regression-gate` workflow."""
+    from ..services.release_gate_graph import run_release_gate_graph
+
+    return run_release_gate_graph(project_id=auth.project_id, user_id=auth.user_id)
+
+
+class SupervisorRequest(BaseModel):
+    goal: str = Field(min_length=1, max_length=2000)
+    confirm: bool = False
+    environmentId: str | None = None
+
+
+@router.post("/api/agent/supervisor")
+def invoke_supervisor_router(
+    body: SupervisorRequest,
+    auth: AuthContext = require_project("viewer", token_scope="read"),
+):
+    """LangGraph Supervisor multi-agent entrypoint with ambiguity/danger gates, anti-loop bounds, and strict grounding."""
+    from ..runtime import rt
+    from ..services.supervisor_graph import run_supervisor_graph
+    from .providers import resolve_ai_connection
+
+    llm_config = None
+    with rt.db() as conn:
+        try:
+            llm_config = resolve_ai_connection(conn, auth.project_id, None)
+        except Exception:
+            llm_config = None
+
+    return run_supervisor_graph(
+        project_id=auth.project_id,
+        user_id=auth.user_id,
+        goal=body.goal.strip(),
+        confirmed=body.confirm,
+        environment_id=body.environmentId,
+        llm_config=llm_config,
+        complete_fn=rt.complete if llm_config is not None else None,
+    )
+

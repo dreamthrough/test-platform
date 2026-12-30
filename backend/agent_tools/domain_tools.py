@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -575,6 +576,99 @@ def _defect_create(args: DefectCreateArgs, ctx: ToolContext) -> dict[str, Any]:
             summary=args.summary,
             created_by=ctx.user_id,
         )
+
+
+@register_tool(
+    name="ui_runtime_status",
+    description="探测本机 Playwright UI 自动化引擎是否已安装及安装命令。",
+    domain="ui",
+    risk="read",
+    args_model=EmptyArgs,
+    tags=["ui", "playwright", "read"],
+)
+def _ui_runtime_status(_args: EmptyArgs, _ctx: ToolContext) -> dict[str, Any]:
+    from ..services.ui_runner import check_playwright_runtime
+
+    return check_playwright_runtime()
+
+
+@register_tool(
+    name="ui_page_list",
+    description="列出当前项目的 UI 页面对象（Page Objects）及元素定位器数量。",
+    domain="ui",
+    risk="read",
+    args_model=EmptyArgs,
+    tags=["ui", "page_object", "read"],
+)
+def _ui_page_list(_args: EmptyArgs, ctx: ToolContext) -> dict[str, Any]:
+    from ..routers.ui_automation import _page_wire
+
+    with rt.db() as conn:
+        pages = conn.execute("SELECT * FROM ui_pages WHERE project_id=? ORDER BY updated_at DESC", (ctx.project_id,)).fetchall()
+        counts = conn.execute(
+            "SELECT page_id, COUNT(*) AS cnt FROM ui_elements WHERE project_id=? GROUP BY page_id",
+            (ctx.project_id,),
+        ).fetchall()
+        cnt_map = {r["page_id"]: int(r["cnt"]) for r in counts}
+    items = [{**_page_wire(r), "elementCount": cnt_map.get(r["id"], 0)} for r in pages]
+    return {"items": items}
+
+
+@register_tool(
+    name="ui_case_list",
+    description="列出当前项目的 Playwright UI 自动化测试用例及最近执行状态。",
+    domain="ui",
+    risk="read",
+    args_model=EmptyArgs,
+    tags=["ui", "case", "read"],
+)
+def _ui_case_list(_args: EmptyArgs, ctx: ToolContext) -> dict[str, Any]:
+    from ..routers.ui_automation import _case_wire
+
+    with rt.db() as conn:
+        rows = conn.execute("SELECT * FROM ui_cases WHERE project_id=? ORDER BY updated_at DESC", (ctx.project_id,)).fetchall()
+    return {"items": [_case_wire(r) for r in rows]}
+
+
+class UiCaseGenerateArgs(BaseModel):
+    goal: str = Field(min_length=1, max_length=1000, description="自然语言 UI 测试目标（如“打开登录页输入账号密码并验证跳转”）")
+    startUrl: str = Field(default="/", description="起始路径或完整 URL")
+    pageId: str | None = Field(default=None, description="可选关联页面对象 ID，用于自动引用元素定位器")
+    save: bool = Field(default=False, description="是否直接写入用例库（默认仅生成预览草稿）")
+
+
+@register_tool(
+    name="ui_case_generate",
+    description="根据自然语言目标生成结构化 Playwright UI 步骤用例（含备选定位器与截图断言）。",
+    domain="ui",
+    risk="write",
+    requires_confirmation=True,
+    args_model=UiCaseGenerateArgs,
+    tags=["ui", "playwright", "generate", "write"],
+)
+def _ui_case_generate(args: UiCaseGenerateArgs, ctx: ToolContext) -> dict[str, Any]:
+    from ..routers.ui_automation import _case_wire, _elem_wire
+    from ..services.ui_runner import generate_ui_steps_from_goal
+
+    elems: list[dict[str, Any]] = []
+    if args.pageId:
+        with rt.db() as conn:
+            erows = conn.execute("SELECT * FROM ui_elements WHERE project_id=? AND page_id=?", (ctx.project_id, args.pageId)).fetchall()
+            elems = [_elem_wire(r) for r in erows]
+    steps = generate_ui_steps_from_goal(args.goal, start_url=args.startUrl, elements=elems)
+    title = f"AI 生成：{args.goal[:36]}"
+    if not args.save:
+        return {"name": title, "startUrl": args.startUrl, "steps": steps, "saved": False}
+    cid = uuid.uuid4().hex[:12]
+    ts = rt.now()
+    with rt.db() as conn:
+        conn.execute(
+            """INSERT INTO ui_cases (id, project_id, name, description, start_url, steps_json, tags_json, enabled, created_by, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)""",
+            (cid, ctx.project_id, title, args.goal, args.startUrl or "/", json.dumps(steps, ensure_ascii=False), json.dumps(["AI生成"], ensure_ascii=False), ctx.user_id, ts, ts),
+        )
+        row = conn.execute("SELECT * FROM ui_cases WHERE id=?", (cid,)).fetchone()
+    return {**_case_wire(row), "saved": True}
 
 
 

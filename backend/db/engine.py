@@ -331,6 +331,9 @@ def ensure_schema(engine: Engine) -> None:
             "env_tier": "TEXT NOT NULL DEFAULT 'test'",
             "updated_at": "TEXT",
         },
+        "ui_runs": {
+            "diagnostics_json": "TEXT NOT NULL DEFAULT '{}'",
+        },
         "specs": {
             "project_id": "TEXT NOT NULL DEFAULT 'default'",
             "source_format": "TEXT",

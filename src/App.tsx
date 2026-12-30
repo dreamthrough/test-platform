@@ -18,6 +18,7 @@ import { ProjectFormModal, ProjectsHubPage } from './ProjectsHubPage'
 import { RunReportDialog } from './RunReportDialog'
 import { SuiteModal, SuitesPage } from './SuitesPage'
 import { TeamProjectsPage } from './TeamProjectsPage'
+import { UiAutomationPage } from './UiAutomationPage'
 import { Modal, PreflightIssueList } from './WorkbenchUI'
 import { DatasetModal, GenerateModal, ImportModal, SingleGenerateModal, type DatasetSummary } from './WorkspaceModals'
 import { readAgentConversation, saveAgentConversation } from './lib/agentConversation'
@@ -476,6 +477,10 @@ export default function App() {
           {page === 'coverage' && <CoveragePage endpoints={endpoints} onGenerate={generate} onSingle={generateSingle} />}
           {page === 'dependencies' && <DependenciesPage flows={flows} endpoints={endpoints} onCreate={() => openFlow()} onCreateDraft={openFlowWithDraft} onEdit={openFlow} />}
           {page === 'spec' && <SpecPage />}
+          {page === 'ui_pages' && <UiAutomationPage environments={environments} activeEnvironment={activeEnvironment} initialTab="page_list" />}
+          {page === 'ui_automation' && <UiAutomationPage environments={environments} activeEnvironment={activeEnvironment} initialTab="pages" />}
+          {page === 'ui_cases' && <UiAutomationPage environments={environments} activeEnvironment={activeEnvironment} initialTab="cases" />}
+          {page === 'ui_reports' && <UiAutomationPage environments={environments} activeEnvironment={activeEnvironment} initialTab="runs" />}
           {page === 'interfaces' && <InterfacesPage endpoints={endpoints} specs={specs} initialEndpointId={workspaceLocation.endpoint} activeEnvironment={activeEnvironment} loaded={apiLoaded} ready={apiReady} environments={environments} busy={busy} onRun={runTests} onRefresh={reload} onImport={() => setModal('import')} onGenerateSingle={generateSingle} onPage={setPage} />}
           {page === 'cases' && <CasesPage key={workspaceLocation.endpoint || highlighted} endpoint={workspaceLocation.endpoint} cases={cases} drafts={caseDrafts} environments={environments} activeEnvironment={activeEnvironment} highlighted={highlighted} onToggle={toggleCase} onGenerate={() => setModal('generate')} onEdit={editCase} onDelete={deleteCases} onRun={runTests} onRefresh={reload} onOpenRun={(id) => setSelectedRun(runs.find((run) => run.id === id) ?? { id })} busy={busy} />}
           {page === 'flows' && <FlowsPage flows={flows} environments={environments} environment={activeEnvironment} busy={busy} onCreate={() => openFlow()} onCreateDraft={openFlowWithDraft} onEdit={openFlow} onRun={(flow) => void runTests(undefined, { flowId: flow.id })} onRefresh={reload} onConfigureAi={() => setPage('ai')} />}

@@ -4,15 +4,44 @@ import { ArrowUp, ArrowUpRight, ChevronsRight, ChevronRight, CircleHelp, FileSea
 
 const drawerId = 'test-agent-drawer'
 
-export function AgentEntry({goal, onGoal, locked, maxLength, upload, onSubmit}: {
+export function AgentEntry({
+  goal, onGoal, locked, maxLength, upload, onSubmit,
+  supervisorMode = true, onToggleSupervisor,
+}: {
   goal: string; onGoal: (text: string) => void; locked: boolean; maxLength: number
   upload: ReturnType<typeof useAgentAttachment>; onSubmit: () => void
+  supervisorMode?: boolean; onToggleSupervisor?: () => void
 }) {
   const send = (!!goal.trim() || !!upload.item) && !locked && !upload.invalid && goal.length <= maxLength
   return <form className="agent-entry" {...upload.handlers} onSubmit={event => {event.preventDefault(); onSubmit()}}>
-    <label htmlFor="agent-entry-goal"><Sparkles size={18} aria-hidden="true" /><span>测试 Agent</span></label>
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+      <label htmlFor="agent-entry-goal" style={{ margin: 0 }}><Sparkles size={18} aria-hidden="true" /><span>测试 Agent</span></label>
+      {onToggleSupervisor && (
+        <button
+          type="button"
+          className="btn btn--sm"
+          aria-pressed={supervisorMode}
+          onClick={onToggleSupervisor}
+          title="Supervisor 路由：自动拆解任务给子 Agent；不明确指令先反问，危险操作先拦截，防死循环"
+          style={{
+            fontSize: 12,
+            height: 26,
+            padding: '0 9px',
+            borderRadius: 999,
+            borderColor: supervisorMode ? 'var(--primary)' : 'var(--line-strong)',
+            background: supervisorMode ? 'var(--primary-weak)' : 'var(--bg)',
+            color: supervisorMode ? 'var(--primary)' : 'var(--muted)',
+          }}
+        >
+          Supervisor 路由：{supervisorMode ? '已开启' : '已关闭'}
+        </button>
+      )}
+    </div>
     <textarea id="agent-entry-goal" rows={4} aria-label="向测试 Agent 提问" value={goal} readOnly={locked}
-      placeholder="描述测试目标，或粘贴截图让 Agent 帮你分析…" maxLength={maxLength}
+      placeholder={supervisorMode
+        ? '输入明确测试目标（如：分析报告 xxx 失败原因、做一次发版前门禁评估、探索页面 URL），模糊或危险指令会先向您确认…'
+        : '描述测试目标，或粘贴截图让 Agent 帮你分析…'}
+      maxLength={maxLength}
       onChange={event => onGoal(event.target.value)}
       onKeyDown={event => {
         if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -22,7 +51,9 @@ export function AgentEntry({goal, onGoal, locked, maxLength, upload, onSubmit}: 
     <AttachmentPreview upload={upload} />
     <div className="agent-entry-tools">
       <AttachmentButtons upload={upload} />
-      <span className="agent-key-hint">Enter 发送 · Shift + Enter 换行</span>
+      <span className="agent-key-hint">
+        {supervisorMode ? '默认走 Supervisor 路由 · ' : ''}Enter 发送 · Shift + Enter 换行
+      </span>
     <button aria-controls={drawerId} aria-haspopup="dialog" className="agent-entry-action" type="submit"
       aria-label={send ? '发送给测试 Agent' : '展开测试 Agent 对话'} title={send ? '发送 · Enter' : '展开对话'}>
       {locked ? <LoaderCircle className="spin" size={17} /> : send ? <ArrowUp size={18} /> : <PanelRightOpen size={17} />}

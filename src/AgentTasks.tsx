@@ -168,7 +168,7 @@ export function TaskPanel({ taskId, onOpen, onDataChanged, onReport, ...props }:
     }
   }, [path, taskId, busy, refresh, onDataChanged])
 
-  async function submit(action: 'plan' | 'approve' | 'cancel' | 'retry', selection?: AgentRunSelection) {
+  async function submit(action: 'plan' | 'approve' | 'cancel' | 'retry', selection?: AgentRunSelection, autoApproveIfReady = false) {
     if (busy || !task) return
     setBusy(true)
     setIssues([])
@@ -188,16 +188,29 @@ export function TaskPanel({ taskId, onOpen, onDataChanged, onReport, ...props }:
         Object.assign(body, { auth: runtime.auth, secretVariables: secrets, settings: { timeoutSec: runtime.timeoutSec } })
       }
       if (action === 'approve' && reviewedVersion === task.version) body.reviewedRetry = true
-      const result = await api<Task>(path + '/' + action, { ...jsonBody(body), signal: AbortSignal.timeout(20000) })
+      let result = await api<Task>(path + '/' + action, { ...jsonBody(body), signal: AbortSignal.timeout(20000) })
       if (!result.id) throw new Error('任务响应不完整')
       if (action === 'retry') {
         onOpen(result.id)
         if (result.batchId) void onDataChanged()
         return
       }
+      if (action === 'plan' && autoApproveIfReady && result.state === 'ready' && !result.retry) {
+        const approveBody: Record<string, unknown> = { version: result.version }
+        if (runtime) {
+          approveBody.sessionRevision = runtime.revision || ''
+          const secrets = { ...runtime.secretVariables }
+          if (runtime.tokenBaseUrl && runtime.tokenBaseUrl !== active?.baseUrl) delete secrets.access_token
+          Object.assign(approveBody, { auth: runtime.auth, secretVariables: secrets, settings: { timeoutSec: runtime.timeoutSec } })
+        }
+        result = await api<Task>(path + '/approve', { ...jsonBody(approveBody), signal: AbortSignal.timeout(20000) })
+      }
       setTask(result)
       setEditing(false)
-      if (result.runId) report.current(result.runId)
+      if (result.runId) {
+        report.current(result.runId)
+        void onDataChanged()
+      }
     } catch (reason) {
       if (reason instanceof ApiError) {
         setError(reason.message)
@@ -219,7 +232,7 @@ export function TaskPanel({ taskId, onOpen, onDataChanged, onReport, ...props }:
       <button className="button-secondary" onClick={() => setRefresh(value => value + 1)}>刷新任务</button></div>}
     {!task && !offline && <span>正在获取任务…</span>}
     {task && <>
-      <header className="agent-run-heading"><strong>{task.batchId ? '草稿验证' : '已有测试'}{task.version > 0 && ' · 计划 v' + task.version}</strong>
+      <header className="agent-run-heading"><strong>{task.batchId ? '草稿验证' : '已有测试'}{task.runId ? '' : ' · 确认是否执行'}</strong>
         <b aria-live="polite">{stageNames[task.state]}</b></header>
       <div className="agent-execution-meta"><span>{task.goal}</span><code>{task.id}</code></div>
       {task.retry && <div className="task-retry">
@@ -234,7 +247,7 @@ export function TaskPanel({ taskId, onOpen, onDataChanged, onReport, ...props }:
       {task.retry && (selecting || task.state === 'cancelled') && <button className="button-secondary" disabled={locked}
         onClick={() => void submit('plan')}>重新生成复测计划</button>}
       {task.state === 'stale' && <p className="task-warning">原计划已失效，请重新选择并生成计划。</p>}
-      {selecting && task.proposal && <RunSuggestion {...props} running={locked} proposal={task.proposal} onRun={item => submit('plan', item)} />}
+      {selecting && task.proposal && <RunSuggestion {...props} running={locked} proposal={task.proposal} onRun={item => submit('plan', item, true)} />}
       {selecting && !task.retry && task.drafts && <>
         <p>草稿批次 {task.batchId} · 共 {task.drafts.length} 条</p>
         <ul>{task.drafts.map((draft, index) => <li key={index}>{draft.name}</li>)}</ul>
@@ -253,10 +266,10 @@ export function TaskPanel({ taskId, onOpen, onDataChanged, onReport, ...props }:
         <span>我已核对上次报告及业务数据，确认可以从头复测，已考虑重复写入风险。</span>
       </label>}
       {!task.runId && task.state !== 'cancelled' && <div className="task-buttons">
-        <button className="button-quiet" disabled={locked} onClick={() => void submit('cancel')}>取消任务</button>
-        {canApprove && !task.retry && <button className="button-secondary" disabled={locked} onClick={() => setEditing(true)}>调整计划</button>}
+        <button className="button-quiet" disabled={locked} onClick={() => void submit('cancel')}>取消</button>
+        {canApprove && !task.retry && <button className="button-secondary" disabled={locked} onClick={() => setEditing(true)}>调整范围</button>}
         {canApprove && <button className="button-primary" disabled={locked || (reviewRequired && reviewedVersion !== task.version)}
-          onClick={() => void submit('approve')}>{busy ? '处理中' : task.retry ? '确认复测' : task.batchId ? '确认验证并入库通过项' : '确认执行'}</button>}
+          onClick={() => void submit('approve')}>{busy ? '执行中' : task.retry ? '确认复测' : task.batchId ? '确认验证并入库通过项' : '确认执行'}</button>}
       </div>}
       <TaskResult task={task} />
       {task.nextTaskId && <button className="button-secondary" disabled={busy} onClick={() => onOpen(task.nextTaskId!)}>查看复测任务</button>}
@@ -324,7 +337,7 @@ function RunSuggestion({ proposal, cases, suites, environments, running, onManag
         <button type="button" className="button-secondary" onClick={onManageEnvironments}>去配置环境</button> :
         <button type="button" className="button-primary" disabled={!canRun} onClick={() => {
           if (canRun && environment && selected) void onRun({ environmentId: environment.id, caseIds: runnable, suiteId: selected.suiteId })
-        }}><Play size={14} aria-hidden="true" />{running ? '处理中' : '生成执行计划'}</button>}
+        }}><Play size={14} aria-hidden="true" />{running ? '执行中' : '确认执行'}</button>}
     </div>
   </div>
 }
